@@ -57,6 +57,7 @@ public class DriverService {
     private final PasswordEncoder passwordEncoder;
     private final OtpService otpService;
     private final DriverLoginEmailService driverLoginEmailService;
+    private final ActivityAuditService activityAuditService;
 
     @Transactional
     public DriverResponse registerForReview(AuthenticatedUser actor, DriverRegistrationRequest request) {
@@ -84,6 +85,8 @@ public class DriverService {
         Organization organization = entityManager.getReference(Organization.class, organizationId);
         DriverResponse response = registerDirect(request, organization, baseWarehouse,
                 DriverApprovalStatus.APPROVED, true);
+        auditDriver(actor == null ? null : actor.userId(), response.id(), "DRIVER_APPROVED",
+                response.fullName() + " approved and a temporary password was emailed", true);
         return response;
     }
 
@@ -205,6 +208,16 @@ public class DriverService {
                         driver.getId(), ex.getMessage());
             }
         }
+        String driverName = driver.getFullName() == null ? "Driver" : driver.getFullName();
+        if (status == DriverApprovalStatus.APPROVED) {
+            auditDriver(actor.userId(), driver.getId(), "DRIVER_APPROVED",
+                    temporaryPassword == null
+                            ? driverName + " approved"
+                            : driverName + " approved and a temporary password was emailed",
+                    true);
+        } else {
+            auditDriver(actor.userId(), driver.getId(), "DRIVER_REJECTED", driverName + " rejected", true);
+        }
         return DriverResponse.from(driver, ensureProfile(driver));
     }
 
@@ -237,6 +250,9 @@ public class DriverService {
         userRepository.save(driver);
         refreshTokenService.revokeAll(driver.getId());
         driverLoginEmailService.sendTemporaryPassword(driver.getEmail(), temporaryPassword);
+        String driverName = driver.getFullName() == null ? "Driver" : driver.getFullName();
+        auditDriver(actor.userId(), driver.getId(), "DRIVER_LOGIN_EMAIL_SENT",
+                "Sign-in password emailed to " + driverName, true);
         return DriverResponse.from(driver, ensureProfile(driver));
     }
 
@@ -435,6 +451,14 @@ public class DriverService {
             profile.setAvailable(false);
             riderProfileRepository.save(profile);
         }
+        String driverName = driver.getFullName() == null ? "Driver" : driver.getFullName();
+        boolean deactivated = request.status() != UserStatus.ACTIVE;
+        auditDriver(actor.userId(), driver.getId(),
+                deactivated ? "DRIVER_DEACTIVATED" : "DRIVER_RESTORED",
+                deactivated
+                        ? driverName + " set to " + request.status()
+                        : driverName + " restored",
+                true);
         return DriverResponse.from(driver, ensureProfile(driver));
     }
 
@@ -573,5 +597,11 @@ public class DriverService {
     private static boolean isOrganizationAdmin(AuthenticatedUser actor) {
         return actor != null && (actor.role() == UserRole.MANUFACTURER_ADMIN
                 || actor.role() == UserRole.DISTRIBUTOR_ADMIN);
+    }
+
+    private void auditDriver(UUID actorId, UUID driverId, String action, String description, boolean succeeded) {
+        if (activityAuditService != null) {
+            activityAuditService.record(actorId, action, "USER", driverId, description, succeeded);
+        }
     }
 }

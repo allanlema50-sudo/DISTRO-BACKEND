@@ -46,6 +46,7 @@ public class CustomerOrderPaystackPaymentService {
     private final OrderService orderService;
     private final FinancialLedgerService financialLedgerService;
     private final PlatformTransactionManager transactionManager;
+    private final ActivityAuditService activityAuditService;
 
     public PaymentInitiateResponse initiate(AuthenticatedUser actor, PaymentInitiateRequest request) {
         if (request == null || request.orderId() == null) {
@@ -245,6 +246,7 @@ public class CustomerOrderPaystackPaymentService {
         payment.setConfirmedAt(OffsetDateTime.now());
         paymentRepository.saveAndFlush(payment);
         attemptRepository.saveAndFlush(attempt);
+        auditPayment(payment, true);
         orderService.confirmPaidOrder(order.getId());
         financialLedgerService.recordCustomerOrderCapture(payment.getId(), order.getOrganization(),
                 payment.getAmount(), payment.getCurrency());
@@ -262,6 +264,7 @@ public class CustomerOrderPaystackPaymentService {
             payment.setFailureReason(reason);
             payment.setProviderAuthorizationUrl(null);
             paymentRepository.saveAndFlush(payment);
+            auditPayment(payment, false);
         }
         attemptRepository.saveAndFlush(attempt);
     }
@@ -315,5 +318,21 @@ public class CustomerOrderPaystackPaymentService {
         boolean organizationOwns = actor.organizationId() != null && order.getOrganization() != null
                 && actor.organizationId().equals(order.getOrganization().getId());
         if (!customerOwns && !organizationOwns) throw new ApiException(ErrorCode.ACCESS_DENIED);
+    }
+
+    private void auditPayment(Payment payment, boolean captured) {
+        if (activityAuditService == null || payment == null || payment.getId() == null) {
+            return;
+        }
+        UUID actorId = payment.getOrder() != null && payment.getOrder().getCustomer() != null
+                ? payment.getOrder().getCustomer().getId() : null;
+        String amount = payment.getAmount() == null ? "" : payment.getAmount().toPlainString();
+        String currency = payment.getCurrency() == null ? "" : " " + payment.getCurrency();
+        String reason = payment.getFailureReason() == null ? "" : payment.getFailureReason().trim();
+        String description = captured
+                ? ("Payment captured " + amount + currency).trim()
+                : "Payment failed" + (reason.isBlank() ? "" : ": " + reason);
+        activityAuditService.record(actorId, captured ? "PAYMENT_CAPTURED" : "PAYMENT_FAILED",
+                "PAYMENT", payment.getId(), description, captured);
     }
 }

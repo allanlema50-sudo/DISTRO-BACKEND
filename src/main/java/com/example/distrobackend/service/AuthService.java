@@ -42,6 +42,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
     private final OtpService otpService;
+    private final ActivityAuditService activityAuditService;
 
     // Compared against when the account does not exist, so response time does not reveal which accounts exist.
     private String dummyHash;
@@ -149,7 +150,14 @@ public class AuthService {
             throw new ApiException(ErrorCode.ACCOUNT_NOT_VERIFIED);
         }
 
-        return issueTokens(user);
+        AuthResponse response = issueTokens(user);
+        if (activityAuditService != null) {
+            String name = user.getFullName() == null || user.getFullName().isBlank()
+                    ? "User" : user.getFullName().trim();
+            activityAuditService.record(user.getId(), "USER_SIGNED_IN", "AUTHENTICATION", user.getId(),
+                    name + " signed in", true);
+        }
+        return response;
     }
 
     // ------------------------------------------------------------------ refresh / logout

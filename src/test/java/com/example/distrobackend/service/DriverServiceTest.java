@@ -49,6 +49,7 @@ class DriverServiceTest {
     @Mock private OtpService otpService;
     @Mock private EntityManager entityManager;
     @Mock private DriverLoginEmailService driverLoginEmailService;
+    @Mock private ActivityAuditService activityAuditService;
 
     private DriverService driverService;
     private UUID organizationId;
@@ -58,7 +59,7 @@ class DriverServiceTest {
     void setUp() {
         driverService = new DriverService(userRepository, riderProfileRepository,
                 invitationRepository, refreshTokenService, tripRepository, passwordEncoder,
-                otpService, driverLoginEmailService);
+                otpService, driverLoginEmailService, activityAuditService);
         ReflectionTestUtils.setField(driverService, "entityManager", entityManager);
         organizationId = UUID.randomUUID();
         Organization organization = new Organization();

@@ -58,7 +58,8 @@ class CustomerOrderPaystackPaymentServiceTest {
     @BeforeEach
     void setUp() {
         service = new CustomerOrderPaystackPaymentService(paystack, attemptStore, attemptRepository,
-                paymentRepository, orderRepository, orderService, financialLedgerService, transactionManager);
+                paymentRepository, orderRepository, orderService, financialLedgerService, transactionManager,
+                null);
         orderId = UUID.randomUUID();
         paymentId = UUID.randomUUID();
         attemptId = UUID.randomUUID();

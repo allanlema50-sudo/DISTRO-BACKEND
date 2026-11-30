@@ -10,7 +10,6 @@ import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.Domain.enums.DriverApprovalStatus;
 import com.example.distrobackend.Domain.enums.TripStatus;
 import com.example.distrobackend.Domain.enums.Organizationtype;
-import com.example.distrobackend.Domain.enums.OtpPurpose;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.Util.PhoneNormalizer;
@@ -105,17 +104,23 @@ public class DriverService {
         if (riderProfileRepository.existsByNationalIdIgnoreCase(request.nationalId().trim())) {
             throw new ApiException(ErrorCode.CONFLICT, "A driver with this national ID is already registered");
         }
+        if (organizationManaged && email == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST,
+                    "A driver email is required so the temporary password can be sent");
+        }
+        String temporaryPassword = organizationManaged ? temporaryPassword() : null;
         User driver = new User();
         driver.setFullName(request.fullName().trim());
         driver.setEmail(email);
         driver.setPhoneNumber(phone);
-        driver.setPasswordHash(passwordEncoder.encode(SecretTokenService.generate()));
+        driver.setPasswordHash(passwordEncoder.encode(
+                temporaryPassword == null ? SecretTokenService.generate() : temporaryPassword));
         driver.setRole(UserRole.DRIVER);
         driver.setStatus(UserStatus.ACTIVE);
         driver.setDriverApprovalStatus(approvalStatus);
         driver.setOrganization(organization);
         driver.setBaseWarehouse(baseWarehouse);
-        driver.setPhoneVerified(false);
+        driver.setPhoneVerified(organizationManaged);
         driver.setEmailVerified(false);
         User saved = userRepository.save(driver);
 
@@ -128,7 +133,7 @@ public class DriverService {
                 ? null : request.notes().trim());
         RiderProfile savedProfile = persistNewProfile(profile);
         if (organizationManaged) {
-            otpService.issue(saved, OtpPurpose.ACCOUNT_VERIFICATION);
+            driverLoginEmailService.sendTemporaryPassword(saved.getEmail(), temporaryPassword);
         }
         return DriverResponse.from(saved, savedProfile);
     }
@@ -404,7 +409,10 @@ public class DriverService {
     @Transactional
     public DriverResponse updateStatus(AuthenticatedUser actor, UUID driverId,
                                        UpdateUserStatusRequest request) {
-        requireOrganizationAdmin(actor);
+        if (actor == null || actor.role() != UserRole.SUPER_ADMIN) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "Only a platform administrator can suspend, deactivate, or restore a driver");
+        }
         if (request.status() == null || request.status() == UserStatus.INVITED) {
             throw new ApiException(ErrorCode.BAD_REQUEST,
                     "Driver status must be ACTIVE, SUSPENDED, or DEACTIVATED");

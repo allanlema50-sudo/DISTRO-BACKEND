@@ -104,7 +104,11 @@ public class DriverController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID driverId,
             @Valid @RequestBody UpdateUserStatusRequest request) {
-        requireOrganizationAdmin(actor);
+        if (actor == null || (actor.role() != UserRole.SUPER_ADMIN
+                && actor.role() != UserRole.MANUFACTURER_ADMIN
+                && actor.role() != UserRole.DISTRIBUTOR_ADMIN)) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
         return driverService.updateStatus(actor, driverId, request);
     }
 

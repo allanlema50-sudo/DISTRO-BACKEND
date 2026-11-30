@@ -83,6 +83,12 @@ public class Trip {
     @Column(name = "total_distance_km")
     private Integer totalDistanceKm;
 
+    @Column(name = "route_geometry")
+    private String routeGeometry;
+
+    @Column(name = "estimated_duration_seconds")
+    private Integer estimatedDurationSeconds;
+
     @OneToMany(mappedBy = "trip", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("sequence ASC")
     private List<TripStop> stops = new ArrayList<>();

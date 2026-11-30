@@ -47,6 +47,7 @@ public class TripMapper {
                 trip.getVehicle() == null ? null : trip.getVehicle().getId(),
                 trip.getVehicle() == null ? null : trip.getVehicle().getRegistrationNumber(),
                 origin, stops, items,
-                trip.getScheduledStartLabel(), trip.getTotalDistanceKm() == null ? 0 : trip.getTotalDistanceKm());
+                trip.getScheduledStartLabel(), trip.getTotalDistanceKm() == null ? 0 : trip.getTotalDistanceKm(),
+                trip.getRouteGeometry(), trip.getEstimatedDurationSeconds());
     }
 }

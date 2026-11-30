@@ -19,7 +19,9 @@ public record TripResponse(
         List<TripStopResponse> stops,
         List<TripItemResponse> itemsOnBoard,
         String scheduledStartLabel,
-        Integer totalDistanceKm
+        Integer totalDistanceKm,
+        String routeGeometry,
+        Integer estimatedDurationSeconds
 ) {
     public static TripResponse from(Trip trip, List<TripItemResponse> items) {
         return com.example.distrobackend.mapper.TripMapper.toResponse(trip, items);

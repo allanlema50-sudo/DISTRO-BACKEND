@@ -46,6 +46,8 @@ public class TripService {
     private final ShipmentService shipmentService;
     private final PurchaseOrderShipmentGroupRepository purchaseOrderShipmentGroupRepository;
     private final PurchaseOrderShipmentService purchaseOrderShipmentService;
+    private final ActivityAuditService activityAuditService;
+    private final RoutePlanningService routePlanningService;
 
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
@@ -109,8 +111,10 @@ public class TripService {
             trip.addStop(stop);
         }
 
+        resolvePinsAndRoute(trip);
         Trip saved = tripRepository.save(trip);
         recordStatus(saved, null, TripStatus.SCHEDULED, actor, "Trip created");
+        auditDelivery(actor, saved, "TRIP_CREATED", "Trip " + saved.getTripNumber() + " created", true);
         return TripResponse.from(saved, aggregateItems(saved));
     }
 
@@ -159,7 +163,6 @@ public class TripService {
         trip.setStatus(TripStatus.SCHEDULED);
         trip.setRider(driver);
         trip.setVehicle(vehicle);
-        requireTripPin(first.getPickupLat(), first.getPickupLng(), "Pickup");
         trip.setOriginName(first.getPickupLocation());
         trip.setOriginAddress(first.getPickupLocation());
         trip.setOriginLat(first.getPickupLat());
@@ -168,7 +171,6 @@ public class TripService {
         trip.setTotalDistanceKm(request.distanceKm());
         int sequence = 1;
         for (Shipment shipment : shipments) {
-            requireTripPin(shipment.getDeliveryLat(), shipment.getDeliveryLng(), "Drop-off");
             TripStop stop = new TripStop();
             stop.setSequence(sequence++);
             stop.setStatus(StopStatus.PENDING);
@@ -182,6 +184,7 @@ public class TripService {
             trip.addStop(stop);
         }
 
+        resolvePinsAndRoute(trip);
         Trip saved = tripRepository.save(trip);
         for (Shipment shipment : shipments) {
             shipment.setTrip(saved);
@@ -191,6 +194,9 @@ public class TripService {
         String note = request.notes() == null || request.notes().isBlank()
                 ? "Trip created" : request.notes().trim();
         recordStatus(saved, null, TripStatus.SCHEDULED, actor, note);
+        auditDelivery(actor, saved, "TRIP_CREATED", "Trip " + saved.getTripNumber() + " created", true);
+        auditDelivery(actor, saved, "DRIVER_ASSIGNED",
+                driver.getFullName() + " assigned to trip " + saved.getTripNumber(), true);
         return TripResponse.from(saved, aggregateItems(saved));
     }
 
@@ -263,6 +269,7 @@ public class TripService {
             stop.setLocationLng(destination.getLongitude());
             trip.addStop(stop);
         }
+        resolvePinsAndRoute(trip);
         Trip saved = tripRepository.save(trip);
         for (PurchaseOrderShipmentGroup group : groups) {
             group.setTrip(saved);
@@ -271,6 +278,9 @@ public class TripService {
         }
         recordStatus(saved, null, TripStatus.SCHEDULED, actor,
                 request.notes() == null || request.notes().isBlank() ? "Manufacturer shipment trip created" : request.notes().trim());
+        auditDelivery(actor, saved, "TRIP_CREATED", "Trip " + saved.getTripNumber() + " created", true);
+        auditDelivery(actor, saved, "DRIVER_ASSIGNED",
+                driver.getFullName() + " assigned to trip " + saved.getTripNumber(), true);
         return TripResponse.from(saved, aggregateItems(saved));
     }
 
@@ -332,6 +342,9 @@ public class TripService {
         }
         trip.setRider(rider);
         Trip saved = tripRepository.save(trip);
+        String driverName = rider.getFullName() == null ? "Driver" : rider.getFullName();
+        auditDelivery(actor, saved, "DRIVER_ASSIGNED",
+                driverName + " assigned to trip " + saved.getTripNumber(), true);
         return TripResponse.from(saved, aggregateItems(saved));
     }
 
@@ -1014,6 +1027,40 @@ public class TripService {
         return actor.organizationId();
     }
 
+    private void resolvePinsAndRoute(Trip trip) {
+        if (routePlanningService == null) {
+            return;
+        }
+        if (missingPin(trip.getOriginLat(), trip.getOriginLng())) {
+            RoutePlanningService.GeoPoint origin = routePlanningService.geocode(trip.getOriginAddress());
+            trip.setOriginLat(origin.latitude());
+            trip.setOriginLng(origin.longitude());
+        }
+        for (TripStop stop : trip.getStops()) {
+            if (missingPin(stop.getLocationLat(), stop.getLocationLng())) {
+                RoutePlanningService.GeoPoint point = routePlanningService.geocode(stop.getLocationAddress());
+                stop.setLocationLat(point.latitude());
+                stop.setLocationLng(point.longitude());
+            }
+        }
+        java.util.List<RoutePlanningService.GeoPoint> points = new java.util.ArrayList<>();
+        points.add(new RoutePlanningService.GeoPoint(trip.getOriginLat(), trip.getOriginLng()));
+        for (TripStop stop : trip.getStops()) {
+            points.add(new RoutePlanningService.GeoPoint(stop.getLocationLat(), stop.getLocationLng()));
+        }
+        RoutePlanningService.PlannedRoute route = routePlanningService.route(points);
+        if (route == null) {
+            return;
+        }
+        trip.setRouteGeometry(route.geometry());
+        trip.setTotalDistanceKm(route.distanceKm());
+        trip.setEstimatedDurationSeconds(route.durationSeconds());
+    }
+
+    private static boolean missingPin(Double latitude, Double longitude) {
+        return latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0);
+    }
+
     private static void requireTripPin(Double latitude, Double longitude, String label) {
         if (latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0)) {
             throw new ApiException(ErrorCode.BAD_REQUEST,
@@ -1115,5 +1162,13 @@ public class TripService {
     private static boolean allStopsCompleted(Trip trip) {
         return !trip.getStops().isEmpty()
                 && trip.getStops().stream().allMatch(stop -> stop.getStatus() == StopStatus.COMPLETED);
+    }
+
+    private void auditDelivery(AuthenticatedUser actor, Trip trip, String action, String description,
+                               boolean succeeded) {
+        if (activityAuditService != null && trip != null && trip.getId() != null) {
+            activityAuditService.record(actor == null ? null : actor.userId(), action, "DELIVERY",
+                    trip.getId(), description, succeeded);
+        }
     }
 }

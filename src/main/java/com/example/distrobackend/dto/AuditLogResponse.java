@@ -9,6 +9,7 @@ import java.util.UUID;
 public record AuditLogResponse(
         Long id,
         UUID actorId,
+        String actorName,
         String action,
         String entityType,
         UUID entityId,
@@ -17,7 +18,9 @@ public record AuditLogResponse(
         OffsetDateTime createdAt
 ) {
     public static AuditLogResponse from(AuditLog log) {
-        return new AuditLogResponse(log.getId(), log.getActor() == null ? null : log.getActor().getId(),
+        return new AuditLogResponse(log.getId(),
+                log.getActor() == null ? null : log.getActor().getId(),
+                log.getActor() == null ? null : log.getActor().getFullName(),
                 log.getAction(), log.getEntityType(), log.getEntityId(), log.getMetadata(),
                 log.getIpAddress(), log.getCreatedAt());
     }

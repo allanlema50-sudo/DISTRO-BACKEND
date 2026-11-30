@@ -32,11 +32,13 @@ class AuthServiceTest {
     @Mock private JwtService jwtService;
     @Mock private RefreshTokenService refreshTokenService;
     @Mock private OtpService otpService;
+    @Mock private ActivityAuditService activityAuditService;
 
     @Test
     void suspendedAccountCannotReceiveTokensDuringVerification() {
         AuthService authService = new AuthService(
-                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService);
+                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService,
+                activityAuditService);
         User user = new User();
         user.setStatus(UserStatus.SUSPENDED);
         when(userRepository.findByEmail("suspended@example.test")).thenReturn(Optional.of(user));
@@ -56,7 +58,8 @@ class AuthServiceTest {
     @Test
     void organizationUserUsesEmailVerificationInsteadOfPhoneOtpAtLogin() {
         AuthService authService = new AuthService(
-                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService);
+                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService,
+                activityAuditService);
         User user = new User();
         user.setRole(com.example.distrobackend.Domain.enums.UserRole.MANUFACTURER_ADMIN);
         user.setEmail("admin@example.test");
@@ -77,7 +80,8 @@ class AuthServiceTest {
     @Test
     void invitedDriverCannotLogInBeforeInvitationAcceptance() {
         AuthService authService = new AuthService(
-                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService);
+                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService,
+                activityAuditService);
         User user = new User();
         user.setRole(com.example.distrobackend.Domain.enums.UserRole.DRIVER);
         user.setEmail("driver@example.test");
@@ -97,7 +101,8 @@ class AuthServiceTest {
     @Test
     void organizationDriverMustVerifyPhoneBeforeMobileLogin() {
         AuthService authService = new AuthService(
-                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService);
+                userRepository, passwordEncoder, jwtService, refreshTokenService, otpService,
+                activityAuditService);
         User user = new User();
         user.setRole(UserRole.DRIVER);
         user.setStatus(UserStatus.ACTIVE);

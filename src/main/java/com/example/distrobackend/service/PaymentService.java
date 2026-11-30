@@ -75,6 +75,7 @@ public class PaymentService {
     private final CustomerOrderPaystackPaymentService customerOrderPaystackPaymentService;
     private final PurchaseOrderSettlementPaymentRepository settlementPaymentRepository;
     private final PlatformFeeService platformFeeService;
+    private final ActivityAuditService activityAuditService;
 
     @Autowired
     public PaymentService(PaymentRepository paymentRepository,
@@ -90,7 +91,8 @@ public class PaymentService {
                           MpesaCallbackGuard callbackGuard,
                           CustomerOrderPaystackPaymentService customerOrderPaystackPaymentService,
                           PurchaseOrderSettlementPaymentRepository settlementPaymentRepository,
-                          PlatformFeeService platformFeeService) {
+                          PlatformFeeService platformFeeService,
+                          ActivityAuditService activityAuditService) {
         this.paymentRepository = paymentRepository;
         this.purchaseOrderRepository = purchaseOrderRepository;
         this.settlementRepository = settlementRepository;
@@ -105,6 +107,7 @@ public class PaymentService {
         this.customerOrderPaystackPaymentService = customerOrderPaystackPaymentService;
         this.settlementPaymentRepository = settlementPaymentRepository;
         this.platformFeeService = platformFeeService;
+        this.activityAuditService = activityAuditService;
     }
 
     /** Compatibility constructor for existing customer-order unit fixtures. */
@@ -113,7 +116,7 @@ public class PaymentService {
                           OrderService orderService,
                           RestTemplate darajaRestTemplate) {
         this(paymentRepository, null, null, orderRepository, orderService, darajaRestTemplate,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
     }
 
     @Value("${mpesa.base-url}")
@@ -370,6 +373,7 @@ public class PaymentService {
             payment.setStatus(PaymentStatus.CONFIRMED);
             payment.setConfirmedAt(OffsetDateTime.now());
             paymentRepository.save(payment);
+            auditPayment(payment, true);
             orderService.confirmPaidOrder(payment.getOrder().getId());
             if (financialLedgerService != null) {
                 financialLedgerService.recordCustomerOrderCapture(
@@ -380,6 +384,7 @@ public class PaymentService {
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(callback.getResultDesc());
             paymentRepository.save(payment);
+            auditPayment(payment, false);
             orderService.failPaymentAndReleaseOrder(
                     payment.getOrder().getId(),
                     callback.getResultDesc() == null ? "M-Pesa payment failed" : callback.getResultDesc());
@@ -429,6 +434,7 @@ public class PaymentService {
                     "resultDescription", result.resultDescription() == null
                             ? "" : result.resultDescription()));
             paymentRepository.save(payment);
+            auditPayment(payment, true);
             orderService.confirmPaidOrder(orderId);
             if (financialLedgerService != null) {
                 financialLedgerService.recordCustomerOrderCapture(
@@ -442,6 +448,7 @@ public class PaymentService {
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(reason);
             paymentRepository.save(payment);
+            auditPayment(payment, false);
             orderService.failPaymentAndReleaseOrder(orderId, reason);
         } else {
             // A nonzero query result is not automatically a final payment
@@ -803,6 +810,7 @@ public class PaymentService {
         payment.setStatus(PaymentStatus.FAILED);
         payment.setFailureReason(reason);
         paymentRepository.save(payment);
+        auditPayment(payment, false);
     }
 
     /**
@@ -865,6 +873,7 @@ public class PaymentService {
         payment.setMpesaReceiptNumber(("DEMO" + UUID.randomUUID().toString().replace("-", "")).substring(0, 16));
         payment.setReconciledNote("DEMO — no money transferred");
         paymentRepository.save(payment);
+        auditPayment(payment, true);
         orderService.confirmPaidOrder(order.getId());
         return response(payment, "Demo payment confirmed. No money was transferred.");
     }
@@ -906,5 +915,24 @@ public class PaymentService {
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private void auditPayment(Payment payment, boolean captured) {
+        if (activityAuditService == null || payment == null || payment.getId() == null) {
+            return;
+        }
+        UUID actorId = null;
+        Order order = payment.getOrder();
+        if (order != null && order.getCustomer() != null) {
+            actorId = order.getCustomer().getId();
+        }
+        String amount = payment.getAmount() == null ? "" : payment.getAmount().toPlainString();
+        String currency = payment.getCurrency() == null ? "" : " " + payment.getCurrency();
+        String reason = payment.getFailureReason() == null ? "" : payment.getFailureReason().trim();
+        String description = captured
+                ? ("Payment captured " + amount + currency).trim()
+                : "Payment failed" + (reason.isBlank() ? "" : ": " + reason);
+        activityAuditService.record(actorId, captured ? "PAYMENT_CAPTURED" : "PAYMENT_FAILED",
+                "PAYMENT", payment.getId(), description, captured);
     }
 }

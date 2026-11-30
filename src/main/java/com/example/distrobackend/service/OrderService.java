@@ -47,6 +47,7 @@ public class OrderService {
     private final FinancialLedgerService financialLedgerService;
     private final OrganizationNotificationService notificationService;
     private final PlatformSettingsService platformSettingsService;
+    private final ActivityAuditService activityAuditService;
 
     @Value("${app.orders.reservation-ttl:15m}")
     private Duration reservationTtl;
@@ -339,6 +340,12 @@ public class OrderService {
         }
 
         Order saved = orderRepository.save(order);
+        if (saved.getStatus() == OrderStatus.DELIVERED) {
+            auditOrder(changedById, saved, "ORDER_DELIVERED", orderLabel(saved) + " delivered", true);
+        } else {
+            auditOrder(changedById, saved, "ORDER_STATUS_CHANGED",
+                    orderLabel(saved) + " changed to " + saved.getStatus(), true);
+        }
         return mapToResponse(saved);
     }
 
@@ -417,7 +424,10 @@ public class OrderService {
         order.setConfirmedAt(OffsetDateTime.now());
         order.setReservationExpiresAt(null);
         // Keep paid stock reserved until the assigned delivery trip is dispatched.
-        return orderRepository.save(order);
+        Order saved = orderRepository.save(order);
+        UUID customerId = saved.getCustomer() == null ? null : saved.getCustomer().getId();
+        auditOrder(customerId, saved, "ORDER_CONFIRMED", orderLabel(saved) + " confirmed after payment", true);
+        return saved;
     }
 
     @Transactional
@@ -436,7 +446,9 @@ public class OrderService {
         history.setToStatus(OrderStatus.FAILED);
         history.setNote(reason);
         order.addStatusHistory(history);
-        orderRepository.save(order);
+        Order saved = orderRepository.save(order);
+        UUID customerId = saved.getCustomer() == null ? null : saved.getCustomer().getId();
+        auditOrder(customerId, saved, "ORDER_FAILED", orderLabel(saved) + " payment failed", false);
     }
 
     /**
@@ -582,7 +594,12 @@ public class OrderService {
             recordWarehouseHistory(order, actor, previous, order.getStatus(),
                     "Packed into " + order.getPackageCount() + " package(s)");
         }
-        return mapToResponse(orderRepository.save(order));
+        Order saved = orderRepository.save(order);
+        if (saved.getStatus() == OrderStatus.AWAITING_DISPATCH) {
+            auditOrder(actor.userId(), saved, "ORDER_PACKED",
+                    orderLabel(saved) + " packed and ready for dispatch", true);
+        }
+        return mapToResponse(saved);
     }
 
     @Transactional
@@ -614,7 +631,9 @@ public class OrderService {
         order.addStatusHistory(history);
         commitReservations(order, changedBy);
         order.setStatus(OrderStatus.IN_TRANSIT);
-        return mapToResponse(orderRepository.save(order));
+        Order saved = orderRepository.save(order);
+        auditOrder(actor.userId(), saved, "ORDER_DISPATCHED", orderLabel(saved) + " dispatched", true);
+        return mapToResponse(saved);
     }
 
     @Transactional
@@ -666,7 +685,10 @@ public class OrderService {
         order.setStatus(OrderStatus.AWAITING_DISPATCH);
         recordWarehouseHistory(order, actor, previous, order.getStatus(),
                 "Packed into " + request.packageCount() + " package(s)");
-        return mapToResponse(orderRepository.save(order));
+        Order saved = orderRepository.save(order);
+        auditOrder(actor.userId(), saved, "ORDER_PACKED",
+                orderLabel(saved) + " packed and ready for dispatch", true);
+        return mapToResponse(saved);
     }
 
     private void rejectIfPaymentReversed(UUID orderId) {
@@ -800,5 +822,18 @@ public class OrderService {
 
     private OrderResponse mapToResponse(Order order) {
         return com.example.distrobackend.mapper.OrderMapper.toResponse(order);
+    }
+
+    private void auditOrder(UUID actorId, Order order, String action, String description, boolean succeeded) {
+        if (activityAuditService != null && order != null && order.getId() != null) {
+            activityAuditService.record(actorId, action, "ORDER", order.getId(), description, succeeded);
+        }
+    }
+
+    private static String orderLabel(Order order) {
+        if (order.getOrderNumber() == null || order.getOrderNumber().isBlank()) {
+            return "Order";
+        }
+        return "Order " + order.getOrderNumber().trim();
     }
 }

@@ -1,7 +1,6 @@
 package com.example.distrobackend.service;
 
 import com.example.distrobackend.Exception.ApiException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,8 +25,7 @@ class RoutePlanningServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new RoutePlanningService(http, new ObjectMapper(),
-                "https://geocoder.example", "https://router.example");
+        service = new RoutePlanningService(http, "https://geocoder.example", "https://router.example");
     }
 
     @Test
@@ -67,7 +65,7 @@ class RoutePlanningServiceTest {
 
     @Test
     void missingGeocoderDoesNotCallAPublicServer() {
-        RoutePlanningService unconfigured = new RoutePlanningService(http, new ObjectMapper(), "", "");
+        RoutePlanningService unconfigured = new RoutePlanningService(http, "", "");
 
         assertThatThrownBy(() -> unconfigured.geocode("Ngong Road"))
                 .isInstanceOf(ApiException.class)

@@ -378,6 +378,10 @@ public class InvitationService {
                 && !organizationMatches(actor, invitation.getOrganization().getId())) {
             throw new ApiException(ErrorCode.ACCESS_DENIED);
         }
+        if (invitation.getRole() == UserRole.DRIVER && !isPlatformAdmin(actor)) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "Only a platform administrator can revoke a driver");
+        }
         if (invitation.getStatus() != InvitationStatus.PENDING) {
             throw new ApiException(ErrorCode.INVITATION_STATE_CONFLICT,
                     "Only pending invitations can be revoked");

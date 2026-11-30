@@ -74,18 +74,18 @@ class DriverServiceTest {
     }
 
     @Test
-    void manufacturerAdminDirectlyCreatesApprovedDriverInItsOwnOrganizationAndSendsPhoneOtp() {
-        directRegistrationBindsTenantAndStartsPhoneVerification(UserRole.MANUFACTURER_ADMIN,
+    void manufacturerAdminDirectlyCreatesApprovedDriverAndEmailsTemporaryPassword() {
+        directRegistrationBindsTenantAndEmailsPassword(UserRole.MANUFACTURER_ADMIN,
                 Organizationtype.MANUFACTURER);
     }
 
     @Test
-    void distributorAdminDirectlyCreatesApprovedDriverInItsOwnOrganizationAndSendsPhoneOtp() {
-        directRegistrationBindsTenantAndStartsPhoneVerification(UserRole.DISTRIBUTOR_ADMIN,
+    void distributorAdminDirectlyCreatesApprovedDriverAndEmailsTemporaryPassword() {
+        directRegistrationBindsTenantAndEmailsPassword(UserRole.DISTRIBUTOR_ADMIN,
                 Organizationtype.DISTRIBUTOR);
     }
 
-    private void directRegistrationBindsTenantAndStartsPhoneVerification(
+    private void directRegistrationBindsTenantAndEmailsPassword(
             UserRole adminRole, Organizationtype organizationType) {
         when(userRepository.existsByEmail("new-driver@example.test")).thenReturn(false);
         when(userRepository.existsByPhoneNumber("+254700000123")).thenReturn(false);
@@ -110,13 +110,15 @@ class DriverServiceTest {
 
         assertThat(response.status()).isEqualTo(UserStatus.ACTIVE);
         assertThat(response.approvalStatus()).isEqualTo(DriverApprovalStatus.APPROVED);
-        assertThat(response.phoneVerified()).isFalse();
+        assertThat(response.phoneVerified()).isTrue();
         verify(userRepository).save(argThat(saved -> saved.getOrganization().getId().equals(organizationId)
-                && saved.getRole() == UserRole.DRIVER && saved.getBaseWarehouse() == null));
+                && saved.getRole() == UserRole.DRIVER && saved.getBaseWarehouse() == null
+                && saved.isPhoneVerified()));
         verify(entityManager).persist(argThat(profile -> profile instanceof com.example.distrobackend.Domain.entity.RiderProfile
                 && ((com.example.distrobackend.Domain.entity.RiderProfile) profile).getNationalId().equals("NID-123")));
-        verify(otpService).issue(any(User.class), eq(com.example.distrobackend.Domain.enums.OtpPurpose.ACCOUNT_VERIFICATION));
-        verifyNoInteractions(invitationRepository);
+        verify(driverLoginEmailService).sendTemporaryPassword(eq("new-driver@example.test"),
+                argThat(password -> password != null && password.length() >= 8));
+        verifyNoInteractions(otpService, invitationRepository);
     }
 
     @Test
@@ -144,9 +146,20 @@ class DriverServiceTest {
     }
 
     @Test
+    void distributorCannotSuspendOrRestoreADriver() {
+        AuthenticatedUser actor = principal(UUID.randomUUID(), UserRole.DISTRIBUTOR_ADMIN);
+
+        assertThatThrownBy(() -> driverService.updateStatus(actor, driver.getId(),
+                new UpdateUserStatusRequest(UserStatus.SUSPENDED)))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("platform administrator");
+        verify(userRepository, never()).findByIdForUpdate(any());
+    }
+
+    @Test
     void invitedDriverCannotHaveItsStatusChangedBeforeAcceptingInvitation() {
         driver.setStatus(UserStatus.INVITED);
-        AuthenticatedUser actor = principal(UUID.randomUUID(), UserRole.DISTRIBUTOR_ADMIN);
+        AuthenticatedUser actor = principal(UUID.randomUUID(), UserRole.SUPER_ADMIN);
         when(userRepository.findByIdForUpdate(driver.getId())).thenReturn(Optional.of(driver));
 
         assertThatThrownBy(() -> driverService.updateStatus(actor, driver.getId(),

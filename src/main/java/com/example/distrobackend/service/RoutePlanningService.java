@@ -23,16 +23,14 @@ import java.util.List;
 public class RoutePlanningService {
 
     private final RestTemplate http;
-    private final ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper = new ObjectMapper();
     private final String geocoderBaseUrl;
     private final String osrmBaseUrl;
 
     public RoutePlanningService(@Qualifier("routingRestTemplate") RestTemplate http,
-                                ObjectMapper objectMapper,
                                 @Value("${routing.geocoder-base-url:}") String geocoderBaseUrl,
                                 @Value("${routing.osrm-base-url:}") String osrmBaseUrl) {
         this.http = http;
-        this.objectMapper = objectMapper;
         this.geocoderBaseUrl = geocoderBaseUrl == null ? "" : geocoderBaseUrl.trim();
         this.osrmBaseUrl = osrmBaseUrl == null ? "" : osrmBaseUrl.trim();
     }

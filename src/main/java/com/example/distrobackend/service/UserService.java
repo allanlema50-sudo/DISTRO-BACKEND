@@ -1,13 +1,18 @@
 package com.example.distrobackend.service;
 
-import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.entity.CustomerAddress;
+import com.example.distrobackend.Domain.entity.Invitation;
 import com.example.distrobackend.Domain.entity.PushDeviceToken;
+import com.example.distrobackend.Domain.entity.RiderProfile;
+import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.entity.UserAvatar;
+import com.example.distrobackend.Domain.enums.InvitationStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
+import com.example.distrobackend.Util.PhoneNormalizer;
+import com.example.distrobackend.dto.UpdateMyProfileRequest;
 import com.example.distrobackend.dto.UpdateUserStatusRequest;
 import com.example.distrobackend.dto.UserResponse;
 import com.example.distrobackend.dto.CustomerAddressRequest;
@@ -15,8 +20,10 @@ import com.example.distrobackend.dto.CustomerAddressResponse;
 import com.example.distrobackend.dto.PushDeviceTokenRequest;
 import com.example.distrobackend.dto.PushDeviceTokenResponse;
 import com.example.distrobackend.repository.CustomerAddressRepository;
+import com.example.distrobackend.repository.InvitationRepository;
 import com.example.distrobackend.repository.PushDeviceTokenRepository;
 import com.example.distrobackend.repository.OtpVerificationRepository;
+import com.example.distrobackend.repository.RiderProfileRepository;
 import com.example.distrobackend.repository.TripStopRepository;
 import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.repository.UserAvatarRepository;
@@ -51,6 +58,12 @@ public class UserService {
     @Autowired(required = false)
     private TripStopRepository tripStopRepository;
 
+    @Autowired(required = false)
+    private InvitationRepository invitationRepository;
+
+    @Autowired(required = false)
+    private RiderProfileRepository riderProfileRepository;
+
     @Autowired
     public UserService(UserRepository userRepository, CustomerAddressRepository customerAddressRepository,
                        PushDeviceTokenRepository pushDeviceTokenRepository,
@@ -68,6 +81,49 @@ public class UserService {
     public UserService(UserRepository userRepository, OtpVerificationRepository otpRepository,
                        RefreshTokenService refreshTokenService) {
         this(userRepository, null, null, otpRepository, refreshTokenService, null);
+    }
+
+    @Transactional
+    public UserResponse updateMyProfile(UUID userId, UpdateMyProfileRequest request) {
+        User user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
+        String fullName = request.fullName() == null ? "" : request.fullName().trim();
+        if (fullName.isBlank()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Name cannot be blank");
+        }
+        String email = blankToNull(request.email());
+        if (email != null) {
+            email = email.toLowerCase();
+            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                throw new ApiException(ErrorCode.BAD_REQUEST, "Enter a valid email address");
+            }
+        }
+        String phone = PhoneNormalizer.normalize(request.phoneNumber());
+        String previousEmail = user.getEmail();
+        if (email != null && (previousEmail == null || !email.equalsIgnoreCase(previousEmail))) {
+            userRepository.findByEmailIgnoreCase(email)
+                    .filter(other -> !other.getId().equals(user.getId()))
+                    .ifPresent(other -> {
+                        throw new ApiException(ErrorCode.DUPLICATE_EMAIL);
+                    });
+        }
+        if (!phone.equals(user.getPhoneNumber()) && userRepository.existsByPhoneNumber(phone)) {
+            throw new ApiException(ErrorCode.DUPLICATE_PHONE);
+        }
+
+        if (user.getRole() == UserRole.DRIVER && riderProfileRepository != null) {
+            queueDriverIdentity(user, fullName, phone);
+        } else {
+            user.setFullName(fullName);
+            if (!phone.equals(user.getPhoneNumber())) {
+                user.setPhoneNumber(phone);
+            }
+        }
+        user.setEmail(email);
+        userRepository.save(user);
+        copyContactToInvitations(user, previousEmail);
+        renameDefaultShop(user, request.shopName());
+        return UserResponse.from(user);
     }
 
     @Transactional
@@ -470,5 +526,53 @@ public class UserService {
         userRepository.save(target);
         refreshTokenService.revokeAll(userId);
         log.info("Platform administrator deactivated and anonymized user {}", userId);
+    }
+
+    private void queueDriverIdentity(User driver, String fullName, String phone) {
+        RiderProfile profile = riderProfileRepository.findById(driver.getId()).orElseGet(() -> {
+            RiderProfile created = new RiderProfile();
+            created.setUser(driver);
+            return created;
+        });
+        profile.setPendingFullName(fullName.equals(driver.getFullName()) ? null : fullName);
+        profile.setPendingPhoneNumber(phone.equals(driver.getPhoneNumber()) ? null : phone);
+        riderProfileRepository.save(profile);
+    }
+
+    private void copyContactToInvitations(User user, String previousEmail) {
+        if (invitationRepository == null) {
+            return;
+        }
+        for (Invitation invitation : invitationRepository.findByInvitedUser_Id(user.getId())) {
+            if (user.getEmail() != null) {
+                invitation.setEmail(user.getEmail());
+            }
+            if (user.getRole() != UserRole.DRIVER) {
+                invitation.setFullName(user.getFullName());
+                invitation.setPhoneNumber(user.getPhoneNumber());
+            }
+        }
+        if (previousEmail != null && user.getEmail() != null
+                && !previousEmail.equalsIgnoreCase(user.getEmail())) {
+            for (Invitation invitation : invitationRepository.findByEmailIgnoreCaseAndStatus(
+                    previousEmail, InvitationStatus.PENDING)) {
+                invitation.setEmail(user.getEmail());
+            }
+        }
+    }
+
+    private void renameDefaultShop(User user, String shopName) {
+        if (user.getRole() != UserRole.CUSTOMER || customerAddressRepository == null
+                || shopName == null || shopName.isBlank()) {
+            return;
+        }
+        customerAddressRepository.findAllByUser_IdOrderByDefaultAddressDescCreatedAtDesc(user.getId())
+                .stream()
+                .findFirst()
+                .ifPresent(address -> address.setLabel(shopName.trim()));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

@@ -6,6 +6,7 @@ import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.OtpPurpose;
 import com.example.distrobackend.Domain.enums.OtpStatus;
 import com.example.distrobackend.Exception.ApiException;
+import com.example.distrobackend.integration.notification.EmailProviderClient;
 import com.example.distrobackend.repository.OtpVerificationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -90,6 +94,25 @@ class DeliveryOtpServiceTest {
                 .isInstanceOf(ApiException.class);
         assertThat(otp.getStatus()).isEqualTo(OtpStatus.EXPIRED);
         verifyNoInteractions(passwordEncoder);
+    }
+
+    @Test
+    void passwordResetIsEmailedWhenTheAccountHasAnAddress() {
+        EmailProviderClient email = mock(EmailProviderClient.class);
+        when(email.isConfigured()).thenReturn(true);
+        ReflectionTestUtils.setField(service, "emailProviderClient", email);
+        User user = new User();
+        user.setId(UUID.randomUUID());
+        user.setEmail("harry@example.com");
+        user.setPhoneNumber("+254711223344");
+        when(repository.findFirstByUser_IdAndPurposeOrderByCreatedAtDesc(user.getId(), OtpPurpose.PASSWORD_RESET))
+                .thenReturn(Optional.empty());
+        when(passwordEncoder.encode(any())).thenReturn("hash");
+
+        service.issue(user, OtpPurpose.PASSWORD_RESET);
+
+        verify(email).send(eq("harry@example.com"), eq("Your MyDistro password reset code"), contains("password reset code"));
+        verify(otpSender, never()).send(any(), any(), any(), anyLong());
     }
 
     private OtpVerification pendingOtp() {

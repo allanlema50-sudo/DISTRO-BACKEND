@@ -464,6 +464,113 @@ public class FinancialLedgerService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Ledger journal not found"));
     }
 
+    /**
+     * @return false when this payment was already posted, so the caller must not allocate it again
+     */
+    @Transactional
+    public boolean recordCustomerOrderPlatformHold(UUID paymentId, BigDecimal gross, String currency) {
+        if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                CUSTOMER_ORDER_PAYMENT, paymentId, CAPTURE_EVENT).isPresent()) {
+            return false;
+        }
+        String normalizedCurrency = normalizeCurrency(currency);
+        BigDecimal normalizedGross = requireCurrencyScale(gross, "gross", currencyScale(normalizedCurrency));
+        LedgerAccount clearing = platformAccount(LedgerAccountType.PROVIDER_CLEARING, normalizedCurrency);
+        LedgerAccount holding = platformAccount(LedgerAccountType.PLATFORM_CLEARING, normalizedCurrency);
+        LedgerJournal journal = new LedgerJournal();
+        journal.setSourceType(CUSTOMER_ORDER_PAYMENT);
+        journal.setSourceId(paymentId);
+        journal.setEventType(CAPTURE_EVENT);
+        journal.setCurrency(normalizedCurrency);
+        journal.setDescription("Customer payment held for reconciliation");
+        journal.setSimulated(false);
+        addEntry(journal, clearing, LedgerEntryDirection.DEBIT, normalizedGross, normalizedCurrency,
+                "Customer payment received by provider");
+        addEntry(journal, holding, LedgerEntryDirection.CREDIT, normalizedGross, normalizedCurrency,
+                "Held until seller shares clear");
+        assertBalanced(journal);
+        journalRepository.save(journal);
+        return true;
+    }
+
+    @Transactional
+    public void recordCustomerOrderPlatformFee(UUID orderId, BigDecimal fee, String currency) {
+        if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                "CUSTOMER_ORDER_SHARE", orderId, "PLATFORM_FEE").isPresent()) {
+            return;
+        }
+        String normalizedCurrency = normalizeCurrency(currency);
+        BigDecimal normalizedFee = requireCurrencyScale(fee, "fee", currencyScale(normalizedCurrency));
+        if (normalizedFee.signum() <= 0) {
+            return;
+        }
+        LedgerAccount holding = platformAccount(LedgerAccountType.PLATFORM_CLEARING, normalizedCurrency);
+        LedgerAccount revenue = platformAccount(LedgerAccountType.PLATFORM_REVENUE, normalizedCurrency);
+        LedgerJournal journal = new LedgerJournal();
+        journal.setSourceType("CUSTOMER_ORDER_SHARE");
+        journal.setSourceId(orderId);
+        journal.setEventType("PLATFORM_FEE");
+        journal.setCurrency(normalizedCurrency);
+        journal.setDescription("Customer order platform fee");
+        journal.setSimulated(false);
+        addEntry(journal, holding, LedgerEntryDirection.DEBIT, normalizedFee, normalizedCurrency,
+                "Platform fee moved out of held customer funds");
+        addEntry(journal, revenue, LedgerEntryDirection.CREDIT, normalizedFee, normalizedCurrency,
+                "Platform fee on customer goods");
+        assertBalanced(journal);
+        journalRepository.save(journal);
+    }
+
+    @Transactional
+    public void recordCustomerOrderShareCleared(UUID shareId, Organization organization,
+                                                BigDecimal amount, String currency) {
+        if (organization == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "A goods share needs a distributor");
+        }
+        postShareRelease(shareId, "SHARE_CLEARED", organization, amount, currency, false);
+    }
+
+    @Transactional
+    public void recordCustomerOrderDeliveryCleared(UUID shareId, Organization organization,
+                                                   BigDecimal amount, String currency) {
+        postShareRelease(shareId, "DELIVERY_FEE_CLEARED", organization, amount, currency, true);
+    }
+
+    private void postShareRelease(UUID shareId, String event, Organization organization,
+                                  BigDecimal amount, String currency, boolean deliveryToPlatform) {
+        if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                "CUSTOMER_ORDER_SHARE", shareId, event).isPresent()) {
+            return;
+        }
+        String normalizedCurrency = normalizeCurrency(currency);
+        BigDecimal normalizedAmount = requireCurrencyScale(amount, "amount", currencyScale(normalizedCurrency));
+        if (normalizedAmount.signum() <= 0) {
+            return;
+        }
+        LedgerAccount holding = platformAccount(LedgerAccountType.PLATFORM_CLEARING, normalizedCurrency);
+        LedgerAccount credit = organization == null
+                ? platformAccount(LedgerAccountType.PLATFORM_REVENUE, normalizedCurrency)
+                : organizationAccount(LedgerAccountType.ORGANIZATION_PAYABLE, normalizedCurrency, organization);
+        if (organization == null && !deliveryToPlatform) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "A goods share needs a distributor");
+        }
+        LedgerJournal journal = new LedgerJournal();
+        journal.setSourceType("CUSTOMER_ORDER_SHARE");
+        journal.setSourceId(shareId);
+        journal.setEventType(event);
+        journal.setCurrency(normalizedCurrency);
+        journal.setDescription(organization == null
+                ? "Delivery fee cleared to MyDistro"
+                : "Customer order share cleared to " + organization.getName());
+        journal.setSimulated(false);
+        addEntry(journal, holding, LedgerEntryDirection.DEBIT, normalizedAmount, normalizedCurrency,
+                "Held customer funds released");
+        addEntry(journal, credit, LedgerEntryDirection.CREDIT, normalizedAmount, normalizedCurrency,
+                organization == null ? "MyDistro delivery fee" : "Cleared seller share");
+        assertBalanced(journal);
+        journalRepository.save(journal);
+    }
+
     private LedgerAccount platformAccount(LedgerAccountType type, String currency) {
         accountRepository.insertPlatformAccountIfMissing(type.name(), currency);
         return accountRepository.findPlatformAccount(type, currency)

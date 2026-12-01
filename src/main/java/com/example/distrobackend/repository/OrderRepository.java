@@ -1,6 +1,7 @@
 package com.example.distrobackend.repository;
 
 import com.example.distrobackend.Domain.entity.Order;
+import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.OrderStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -38,6 +39,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     boolean existsByOrganization_IdAndCustomer_Id(UUID organizationId, UUID customerId);
 
     long countByStatus(OrderStatus status);
+
+    List<Order> findByReconciliationStatus(CustomerOrderReconciliationStatus reconciliationStatus);
 
     long countByOrganization_IdAndStatus(UUID organizationId, OrderStatus status);
 

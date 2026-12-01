@@ -19,6 +19,7 @@ import com.example.distrobackend.repository.PaymentRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,6 +48,9 @@ public class CustomerOrderPaystackPaymentService {
     private final FinancialLedgerService financialLedgerService;
     private final PlatformTransactionManager transactionManager;
     private final ActivityAuditService activityAuditService;
+
+    @Autowired(required = false)
+    private CustomerOrderReconciliationService customerOrderReconciliationService;
 
     public PaymentInitiateResponse initiate(AuthenticatedUser actor, PaymentInitiateRequest request) {
         if (request == null || request.orderId() == null) {
@@ -248,8 +252,12 @@ public class CustomerOrderPaystackPaymentService {
         attemptRepository.saveAndFlush(attempt);
         auditPayment(payment, true);
         orderService.confirmPaidOrder(order.getId());
-        financialLedgerService.recordCustomerOrderCapture(payment.getId(), order.getOrganization(),
-                payment.getAmount(), payment.getCurrency());
+        if (customerOrderReconciliationService != null) {
+            customerOrderReconciliationService.captureVerifiedCustomerPayment(order, payment);
+        } else {
+            financialLedgerService.recordCustomerOrderCapture(payment.getId(), order.getOrganization(),
+                    payment.getAmount(), payment.getCurrency());
+        }
     }
 
     private void fail(Payment payment, CustomerPaymentAttempt attempt, String reason) {

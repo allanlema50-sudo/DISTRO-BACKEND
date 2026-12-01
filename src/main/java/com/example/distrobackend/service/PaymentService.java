@@ -77,6 +77,9 @@ public class PaymentService {
     private final PlatformFeeService platformFeeService;
     private final ActivityAuditService activityAuditService;
 
+    @Autowired(required = false)
+    private CustomerOrderReconciliationService customerOrderReconciliationService;
+
     @Autowired
     public PaymentService(PaymentRepository paymentRepository,
                           PurchaseOrderRepository purchaseOrderRepository,
@@ -375,11 +378,7 @@ public class PaymentService {
             paymentRepository.save(payment);
             auditPayment(payment, true);
             orderService.confirmPaidOrder(payment.getOrder().getId());
-            if (financialLedgerService != null) {
-                financialLedgerService.recordCustomerOrderCapture(
-                        payment.getId(), payment.getOrder().getOrganization(),
-                        payment.getAmount(), payment.getCurrency());
-            }
+            captureCustomerPayment(payment.getOrder(), payment);
         } else {
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(callback.getResultDesc());
@@ -388,6 +387,15 @@ public class PaymentService {
             orderService.failPaymentAndReleaseOrder(
                     payment.getOrder().getId(),
                     callback.getResultDesc() == null ? "M-Pesa payment failed" : callback.getResultDesc());
+        }
+    }
+
+    private void captureCustomerPayment(Order order, Payment payment) {
+        if (customerOrderReconciliationService != null) {
+            customerOrderReconciliationService.captureVerifiedCustomerPayment(order, payment);
+        } else if (financialLedgerService != null) {
+            financialLedgerService.recordCustomerOrderCapture(
+                    payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency());
         }
     }
 
@@ -436,11 +444,7 @@ public class PaymentService {
             paymentRepository.save(payment);
             auditPayment(payment, true);
             orderService.confirmPaidOrder(orderId);
-            if (financialLedgerService != null) {
-                financialLedgerService.recordCustomerOrderCapture(
-                        payment.getId(), order.getOrganization(),
-                        payment.getAmount(), payment.getCurrency());
-            }
+            captureCustomerPayment(order, payment);
         } else if (isConfiguredFinalFailureCode(result.resultCode())) {
             String reason = isBlank(result.resultDescription())
                     ? "M-Pesa payment did not complete"

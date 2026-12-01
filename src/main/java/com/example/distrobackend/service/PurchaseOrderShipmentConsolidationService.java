@@ -61,7 +61,7 @@ public class PurchaseOrderShipmentConsolidationService {
             String key = shipment.getOriginWarehouse().getId() + ":" + shipment.getDestinationWarehouse().getId();
             groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(shipment);
         }
-        return groups.values().stream().filter(items -> items.size() > 1).map(items -> {
+        return groups.values().stream().filter(items -> !items.isEmpty()).map(items -> {
             var first = items.get(0);
             var origin = first.getOriginWarehouse();
             var destination = first.getDestinationWarehouse();
@@ -79,8 +79,8 @@ public class PurchaseOrderShipmentConsolidationService {
                                                 CreateShipmentConsolidationRequest request) {
         UUID manufacturerId = requireManufacturer(actor);
         List<UUID> requested = request.purchaseOrderShipmentIds();
-        if (requested.size() < 2 || requested.size() > 50) {
-            throw new ApiException(ErrorCode.BAD_REQUEST, "A consolidation must contain between 2 and 50 shipments");
+        if (requested.isEmpty() || requested.size() > 50) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "A dispatch group must contain between 1 and 50 shipments");
         }
         if (requested.stream().anyMatch(java.util.Objects::isNull)
                 || requested.stream().distinct().count() != requested.size()) {

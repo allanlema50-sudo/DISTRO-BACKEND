@@ -17,8 +17,10 @@ import com.example.distrobackend.dto.PushDeviceTokenResponse;
 import com.example.distrobackend.repository.CustomerAddressRepository;
 import com.example.distrobackend.repository.PushDeviceTokenRepository;
 import com.example.distrobackend.repository.OtpVerificationRepository;
+import com.example.distrobackend.repository.TripStopRepository;
 import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.repository.UserAvatarRepository;
+import com.example.distrobackend.Domain.enums.TripStatus;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -46,6 +48,9 @@ public class UserService {
     private final RefreshTokenService refreshTokenService;
     private final UserAvatarRepository userAvatarRepository;
 
+    @Autowired(required = false)
+    private TripStopRepository tripStopRepository;
+
     @Autowired
     public UserService(UserRepository userRepository, CustomerAddressRepository customerAddressRepository,
                        PushDeviceTokenRepository pushDeviceTokenRepository,
@@ -67,6 +72,41 @@ public class UserService {
 
     @Transactional
     public UserResponse uploadMyAvatar(UUID userId, MultipartFile file) {
+        User user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
+        if (user.getRole() == UserRole.DRIVER) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "A driver's photo is managed by their organization");
+        }
+        return storeAvatar(user, file);
+    }
+
+    @Transactional
+    public UserResponse uploadDriverAvatar(AuthenticatedUser actor, UUID driverId, MultipartFile file) {
+        if (actor == null || actor.role() == null) {
+            throw new ApiException(ErrorCode.UNAUTHENTICATED);
+        }
+        boolean platform = actor.role() == UserRole.SUPER_ADMIN;
+        boolean organization = actor.role() == UserRole.DISTRIBUTOR_ADMIN
+                || actor.role() == UserRole.DISTRIBUTOR_STAFF
+                || actor.role() == UserRole.MANUFACTURER_ADMIN
+                || actor.role() == UserRole.MANUFACTURER_STAFF;
+        if (!platform && !organization) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
+        User driver = userRepository.findWithOrganizationById(driverId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Driver not found"));
+        if (driver.getRole() != UserRole.DRIVER) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "That account is not a driver");
+        }
+        if (!platform && (actor.organizationId() == null || driver.getOrganization() == null
+                || !actor.organizationId().equals(driver.getOrganization().getId()))) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
+        return storeAvatar(driver, file);
+    }
+
+    private UserResponse storeAvatar(User user, MultipartFile file) {
         if (file == null || file.isEmpty() || file.getSize() > 5L * 1024 * 1024) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Avatar must be a PNG, JPEG, or WebP image up to 5 MB");
         }
@@ -74,9 +114,7 @@ public class UserService {
         try {
             byte[] bytes = file.getBytes();
             String contentType = detectAvatarType(bytes);
-            User user = userRepository.findByIdForUpdate(userId)
-                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
-            UserAvatar avatar = userAvatarRepository.findById(userId).orElseGet(UserAvatar::new);
+            UserAvatar avatar = userAvatarRepository.findById(user.getId()).orElseGet(UserAvatar::new);
             avatar.setUser(user);
             avatar.setContent(bytes);
             avatar.setContentType(contentType);
@@ -96,7 +134,11 @@ public class UserService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
         boolean sameOrganization = actor.organizationId() != null && target.getOrganization() != null
                 && actor.organizationId().equals(target.getOrganization().getId());
-        if (!actor.userId().equals(targetUserId) && actor.role() != UserRole.SUPER_ADMIN && !sameOrganization) {
+        boolean assignedDriver = actor.role() == UserRole.CUSTOMER && tripStopRepository != null
+                && tripStopRepository.existsByOrder_Customer_IdAndTrip_Rider_IdAndTrip_StatusNot(
+                        actor.userId(), targetUserId, TripStatus.CANCELLED);
+        if (!actor.userId().equals(targetUserId) && actor.role() != UserRole.SUPER_ADMIN
+                && !sameOrganization && !assignedDriver) {
             throw new ApiException(ErrorCode.ACCESS_DENIED);
         }
         UserAvatar avatar = userAvatarRepository.findById(targetUserId)
@@ -108,6 +150,10 @@ public class UserService {
     public void deleteMyAvatar(UUID userId) {
         User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
+        if (user.getRole() == UserRole.DRIVER) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "A driver's photo is managed by their organization");
+        }
         userAvatarRepository.deleteById(userId);
         user.setAvatarAvailable(false);
         userRepository.save(user);

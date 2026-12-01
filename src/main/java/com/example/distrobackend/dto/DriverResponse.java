@@ -33,7 +33,8 @@ public record DriverResponse(
         OffsetDateTime createdAt,
         UUID organizationId,
         String organizationName,
-        Organizationtype organizationType
+        Organizationtype organizationType,
+        String avatarUrl
 ) {
     public static DriverResponse from(User user, RiderProfile profile) {
         return from(user, profile, true);
@@ -58,6 +59,7 @@ public record DriverResponse(
                 user.getCreatedAt(),
                 user.getOrganization() == null ? null : user.getOrganization().getId(),
                 user.getOrganization() == null ? null : user.getOrganization().getName(),
-                user.getOrganization() == null ? null : user.getOrganization().getType());
+                user.getOrganization() == null ? null : user.getOrganization().getType(),
+                user.isAvatarAvailable() ? "/api/users/" + user.getId() + "/avatar" : null);
     }
 }

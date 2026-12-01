@@ -5,6 +5,7 @@ import com.example.distrobackend.Domain.enums.Organizationtype;
 import com.example.distrobackend.Domain.enums.OrderStatus;
 import com.example.distrobackend.Domain.enums.PaymentStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
+import com.example.distrobackend.Domain.enums.TripStatus;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.Domain.enums.StockMovementType;
 import com.example.distrobackend.Exception.ApiException;
@@ -17,6 +18,7 @@ import com.example.distrobackend.repository.PaymentRepository;
 import com.example.distrobackend.repository.StockItemRepository;
 import com.example.distrobackend.repository.StockMovementRepository;
 import com.example.distrobackend.repository.StockLocationRepository;
+import com.example.distrobackend.repository.TripStopRepository;
 import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
@@ -52,6 +54,9 @@ public class OrderService {
 
     @Autowired(required = false)
     private CustomerOrderReconciliationService customerOrderReconciliationService;
+
+    @Autowired(required = false)
+    private TripStopRepository tripStopRepository;
 
     @Value("${app.orders.reservation-ttl:15m}")
     private Duration reservationTtl;
@@ -831,7 +836,33 @@ public class OrderService {
     }
 
     private OrderResponse mapToResponse(Order order) {
-        return com.example.distrobackend.mapper.OrderMapper.toResponse(order);
+        return com.example.distrobackend.mapper.OrderMapper.toResponse(order, assignedDriver(order));
+    }
+
+    private TripStop assignedDriver(Order order) {
+        if (tripStopRepository == null || order == null || order.getId() == null) {
+            return null;
+        }
+        TripStop chosen = null;
+        for (TripStop stop : tripStopRepository.findByOrderIdInWithRider(List.of(order.getId()))) {
+            if (stop.getTrip() == null || stop.getTrip().getStatus() == TripStatus.CANCELLED
+                    || stop.getTrip().getRider() == null) {
+                continue;
+            }
+            if (chosen == null || driverRank(stop) >= driverRank(chosen)) {
+                chosen = stop;
+            }
+        }
+        return chosen;
+    }
+
+    private static int driverRank(TripStop stop) {
+        return switch (stop.getTrip().getStatus()) {
+            case ONGOING, DELAYED -> 3;
+            case SCHEDULED -> 2;
+            case COMPLETED -> 1;
+            case CANCELLED -> 0;
+        };
     }
 
     private void auditOrder(UUID actorId, Order order, String action, String description, boolean succeeded) {

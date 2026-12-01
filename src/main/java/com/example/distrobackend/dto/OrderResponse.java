@@ -27,5 +27,11 @@ public record OrderResponse(
         String deliveryEmailStatus,
         OffsetDateTime deliveryEmailSentAt,
         OffsetDateTime cancelledAt,
-        List<OrderItemResponse> items
+        List<OrderItemResponse> items,
+        UUID driverId,
+        String driverName,
+        String driverPhone,
+        String driverEmail,
+        String driverAvatarUrl,
+        String vehicleRegistration
 ) {}

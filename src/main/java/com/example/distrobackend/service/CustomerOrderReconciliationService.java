@@ -126,14 +126,16 @@ public class CustomerOrderReconciliationService {
         }
         User loaded = userRepository.findWithOrganizationById(driver.getId())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Driver not found"));
-        boolean explicitPoolDriver = loaded.getRole() == UserRole.DRIVER
+        boolean verifiedDriver = loaded.getRole() == UserRole.DRIVER
                 && loaded.getStatus() == UserStatus.ACTIVE
-                && loaded.getDriverApprovalStatus() == DriverApprovalStatus.APPROVED
-                && loaded.getOrganization() == null;
-        if (loaded.getOrganization() == null && !explicitPoolDriver) {
+                && loaded.getDriverApprovalStatus() == DriverApprovalStatus.APPROVED;
+        if (!verifiedDriver) {
             throw new ApiException(ErrorCode.CONFLICT,
-                    "This driver has no organization, so the delivery fee cannot be allocated");
+                    "This driver is not verified, so the delivery fee cannot be allocated");
         }
+        // A missing organization is a MyDistro pool driver only after the record
+        // above is verified. Any other missing organization stays unallocated.
+        boolean explicitPoolDriver = loaded.getOrganization() == null;
         for (CustomerOrderShare share : shareRepository.findByOrder_Id(orderId)) {
             if (share.getShareType() != CustomerShareType.DELIVERY
                     || share.getStatus() != CustomerShareStatus.PENDING) {
@@ -322,8 +324,14 @@ public class CustomerOrderReconciliationService {
                 .stream().map(Order::getId).toList();
         List<UUID> held = issueRepository.findByStatus("OPEN").stream()
                 .map(issue -> issue.getOrder().getId()).distinct().toList();
+        BigDecimal platformFeeIncome = orderRepository
+                .findByReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED).stream()
+                .map(Order::getPlatformFeeAmount)
+                .filter(amount -> amount != null)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         return new CustomerOrderReconciliationSummary(
-                enabled, feeRatePercent, platformFees, pending, cleared, clearedPlatformDelivery, failed, held);
+                enabled, feeRatePercent, platformFees, pending, cleared, clearedPlatformDelivery, failed, held,
+                platformFeeIncome, clearedPlatformDelivery);
     }
 
     private void saveShare(Order order, Organization organization, CustomerShareType type,
@@ -347,6 +355,8 @@ public class CustomerOrderReconciliationService {
             Map<UUID, BigDecimal> clearedByOrganization,
             BigDecimal clearedPlatformDelivery,
             List<UUID> failedOrderIds,
-            List<UUID> heldOrderIds
+            List<UUID> heldOrderIds,
+            BigDecimal platformFeeIncome,
+            BigDecimal deliveryIncome
     ) {}
 }

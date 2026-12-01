@@ -29,6 +29,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -169,24 +171,200 @@ class CustomerOrderReconciliationServiceTest {
         verify(ledger, never()).recordCustomerOrderShareCleared(any(), any(), any(), any());
     }
 
+    @Test
+    void distributorDriverReceivesTheDeliveryFeeAndMyDistroKeeps240() {
+        Order order = paidOrder();
+        CustomerOrderShare delivery = unassignedDelivery(order, new BigDecimal("500.00"));
+        User driver = verifiedDriver(order.getOrganization());
+        when(userRepository.findWithOrganizationById(driver.getId())).thenReturn(Optional.of(driver));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(
+                share(order, CustomerShareType.GOODS, new BigDecimal("7760.00")), delivery));
+
+        service.allocateDelivery(order.getId(), driver);
+
+        assertEquals(order.getOrganization().getId(), delivery.getOrganization().getId());
+        assertFalse(delivery.isPlatformDelivery());
+        assertEquals(new BigDecimal("8260.00"), new BigDecimal("7760.00").add(delivery.getAmount()));
+        verify(ledger, never()).recordCustomerOrderDeliveryCleared(any(), any(), any(), any());
+    }
+
+    @Test
+    void myDistroDriverGivesMyDistro850AndTheDistributor4850() {
+        Order order = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
+        CustomerOrderShareMath.Split split = CustomerOrderShareMath.split(
+                order.getSubtotalAmount(), order.getDeliveryFee(), new BigDecimal("3.00"), 2);
+        assertEquals(new BigDecimal("150.00"), split.fee());
+        assertEquals(new BigDecimal("4850.00"), split.goodsShare());
+        assertEquals(new BigDecimal("700.00"), split.delivery());
+        assertEquals(new BigDecimal("5700.00"), split.paid());
+
+        CustomerOrderShare delivery = unassignedDelivery(order, split.delivery());
+        User driver = verifiedDriver(null);
+        when(userRepository.findWithOrganizationById(driver.getId())).thenReturn(Optional.of(driver));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(delivery));
+
+        service.allocateDelivery(order.getId(), driver);
+
+        assertNull(delivery.getOrganization());
+        assertEquals(true, delivery.isPlatformDelivery());
+        assertEquals(new BigDecimal("850.00"), split.fee().add(split.delivery()));
+    }
+
+    @Test
+    void manufacturerDriverReceives700WhileTheDistributorKeeps4850() {
+        Order order = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
+        Organization manufacturer = organization("TEST-Manufacturer");
+        CustomerOrderShare delivery = unassignedDelivery(order, new BigDecimal("700.00"));
+        User driver = verifiedDriver(manufacturer);
+        when(userRepository.findWithOrganizationById(driver.getId())).thenReturn(Optional.of(driver));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(delivery));
+
+        service.allocateDelivery(order.getId(), driver);
+
+        assertEquals(manufacturer.getId(), delivery.getOrganization().getId());
+        assertFalse(delivery.isPlatformDelivery());
+        assertEquals(new BigDecimal("150.00"), CustomerOrderShareMath.split(
+                new BigDecimal("5000.00"), new BigDecimal("700.00"), new BigDecimal("3.00"), 2).fee());
+    }
+
+    @Test
+    void reassignmentBeforeClearingReplacesTheDriverAndDoesNotCreditTwice() {
+        Order order = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
+        Organization manufacturer = organization("TEST-Manufacturer");
+        CustomerOrderShare delivery = unassignedDelivery(order, new BigDecimal("700.00"));
+        User distributorDriver = verifiedDriver(order.getOrganization());
+        User manufacturerDriver = verifiedDriver(manufacturer);
+        when(userRepository.findWithOrganizationById(distributorDriver.getId())).thenReturn(Optional.of(distributorDriver));
+        when(userRepository.findWithOrganizationById(manufacturerDriver.getId())).thenReturn(Optional.of(manufacturerDriver));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(delivery));
+
+        service.allocateDelivery(order.getId(), distributorDriver);
+        service.allocateDelivery(order.getId(), manufacturerDriver);
+        service.allocateDelivery(order.getId(), manufacturerDriver);
+
+        assertEquals(manufacturer.getId(), delivery.getOrganization().getId());
+        assertFalse(delivery.isPlatformDelivery());
+        verify(shareRepository, times(3)).save(delivery);
+        verify(ledger, never()).recordCustomerOrderDeliveryCleared(any(), any(), any(), any());
+    }
+
+    @Test
+    void anUnverifiedOrganizationDriverIsNotAllocated() {
+        Order order = paidOrder();
+        CustomerOrderShare delivery = unassignedDelivery(order, new BigDecimal("500.00"));
+        User driver = verifiedDriver(order.getOrganization());
+        driver.setStatus(UserStatus.INVITED);
+        when(userRepository.findWithOrganizationById(driver.getId())).thenReturn(Optional.of(driver));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(delivery));
+
+        assertThrows(ApiException.class, () -> service.allocateDelivery(order.getId(), driver));
+
+        assertNull(delivery.getOrganization());
+        verify(shareRepository, never()).save(any());
+    }
+
+    @Test
+    void halfUpRoundingLeavesTheSharesEqualToTheAmountPaid() {
+        CustomerOrderShareMath.Split split = CustomerOrderShareMath.split(
+                new BigDecimal("33.33"), new BigDecimal("1.10"), new BigDecimal("3.00"), 2);
+        assertEquals(new BigDecimal("1.00"), split.fee());
+        assertEquals(new BigDecimal("32.33"), split.goodsShare());
+        assertEquals(0, split.fee().add(split.goodsShare()).add(split.delivery()).compareTo(split.paid()));
+    }
+
+    @Test
+    void aLaterRateChangeDoesNotAlterAnOrderAlreadySaved() {
+        Order first = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
+        capture(first);
+        assertEquals(new BigDecimal("3.00"), first.getPlatformFeeRatePercent());
+        assertEquals(new BigDecimal("150.00"), first.getPlatformFeeAmount());
+
+        ReflectionTestUtils.setField(service, "feeRatePercent", new BigDecimal("5.00"));
+        Order second = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
+        capture(second);
+
+        assertEquals(new BigDecimal("3.00"), first.getPlatformFeeRatePercent());
+        assertEquals(new BigDecimal("150.00"), first.getPlatformFeeAmount());
+        assertEquals(new BigDecimal("5.00"), second.getPlatformFeeRatePercent());
+        assertEquals(new BigDecimal("250.00"), second.getPlatformFeeAmount());
+    }
+
+    @Test
+    void platformFeeIncomeRemainsAfterTheOrderClears() {
+        Order order = paidOrder();
+        order.setPlatformFeeAmount(new BigDecimal("240.00"));
+        order.setReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED);
+        CustomerOrderShare delivery = share(order, CustomerShareType.DELIVERY, new BigDecimal("500.00"));
+        delivery.setOrganization(null);
+        delivery.setPlatformDelivery(true);
+        delivery.setStatus(CustomerShareStatus.CLEARED);
+        when(shareRepository.findByStatusWithOrder(CustomerShareStatus.PENDING)).thenReturn(List.of());
+        when(shareRepository.findByStatusWithOrder(CustomerShareStatus.CLEARED)).thenReturn(List.of(delivery));
+        when(orderRepository.findByReconciliationStatus(CustomerOrderReconciliationStatus.FAILED)).thenReturn(List.of());
+        when(orderRepository.findByReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED)).thenReturn(List.of(order));
+        when(issueRepository.findByStatus("OPEN")).thenReturn(List.of());
+        var actor = new com.example.distrobackend.security.AuthenticatedUser(
+                UUID.randomUUID(), UserRole.SUPER_ADMIN, null, null, java.time.Instant.now().plusSeconds(60));
+
+        var summary = service.summary(actor);
+
+        assertEquals(new BigDecimal("240.00"), summary.platformFeeIncome());
+        assertEquals(new BigDecimal("500.00"), summary.deliveryIncome());
+        assertEquals(new BigDecimal("0"), summary.platformFeesOnPendingOrders());
+    }
+
+    private void capture(Order order) {
+        Payment payment = payment(order);
+        when(orderRepository.findByIdWithOwnershipForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of());
+        when(ledger.recordCustomerOrderPlatformHold(payment.getId(), order.getTotalAmount(), "KES")).thenReturn(true);
+        service.captureVerifiedCustomerPayment(order, payment);
+    }
+
     private static Order paidOrder() {
-        Organization organization = new Organization();
-        organization.setId(UUID.randomUUID());
-        organization.setName("TEST-Distributor");
+        return pricedOrder(new BigDecimal("8000.00"), new BigDecimal("500.00"));
+    }
+
+    private static Order pricedOrder(BigDecimal goods, BigDecimal delivery) {
+        Organization organization = organization("TEST-Distributor");
         Order order = new Order();
         order.setId(UUID.randomUUID());
         order.setOrganization(organization);
-        order.setSubtotalAmount(new BigDecimal("8000.00"));
-        order.setDeliveryFee(new BigDecimal("500.00"));
-        order.setTotalAmount(new BigDecimal("8500.00"));
+        order.setSubtotalAmount(goods);
+        order.setDeliveryFee(delivery);
+        order.setTotalAmount(goods.add(delivery));
         return order;
+    }
+
+    private static Organization organization(String name) {
+        Organization organization = new Organization();
+        organization.setId(UUID.randomUUID());
+        organization.setName(name);
+        return organization;
+    }
+
+    private static User verifiedDriver(Organization organization) {
+        User driver = new User();
+        driver.setId(UUID.randomUUID());
+        driver.setRole(UserRole.DRIVER);
+        driver.setStatus(UserStatus.ACTIVE);
+        driver.setDriverApprovalStatus(DriverApprovalStatus.APPROVED);
+        driver.setOrganization(organization);
+        return driver;
+    }
+
+    private static CustomerOrderShare unassignedDelivery(Order order, BigDecimal amount) {
+        CustomerOrderShare delivery = share(order, CustomerShareType.DELIVERY, amount);
+        delivery.setOrganization(null);
+        delivery.setPlatformDelivery(false);
+        return delivery;
     }
 
     private static Payment payment(Order order) {
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
         payment.setOrder(order);
-        payment.setAmount(new BigDecimal("8500.00"));
+        payment.setAmount(order.getTotalAmount());
         payment.setCurrency("KES");
         return payment;
     }

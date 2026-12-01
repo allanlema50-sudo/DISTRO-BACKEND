@@ -35,6 +35,7 @@ public class FinancialLedgerService {
     static final String PURCHASE_ORDER_SETTLEMENT = "PURCHASE_ORDER_SETTLEMENT";
     static final String PURCHASE_ORDER_FEE = "PURCHASE_ORDER_FEE";
     static final String CUSTOMER_ORDER_PAYMENT = "CUSTOMER_ORDER_PAYMENT";
+    static final String GOODS_FEE_SETTLED = "GOODS_FEE_SETTLED";
 
     private final LedgerAccountRepository accountRepository;
     private final LedgerJournalRepository journalRepository;
@@ -184,6 +185,56 @@ public class FinancialLedgerService {
                 "Customer payment received by provider");
         addEntry(journal, payable, LedgerEntryDirection.CREDIT, normalizedGross, normalizedCurrency,
                 "Amount payable to beneficiary");
+        assertBalanced(journal);
+        journalRepository.save(journal);
+    }
+
+    /**
+     * Moves a goods fee off a distributor payable that was credited the full
+     * customer payment. A second call for the same payment is a no-op.
+     */
+    @Transactional(readOnly = true)
+    public java.util.List<LedgerJournal> customerPaymentCaptures() {
+        return journalRepository.findBySourceTypeAndEventType(CUSTOMER_ORDER_PAYMENT, CAPTURE_EVENT);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<LedgerJournal> customerGoodsFeeJournals() {
+        return journalRepository.findBySourceTypeAndEventType(CUSTOMER_ORDER_PAYMENT, GOODS_FEE_SETTLED);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean goodsFeeSettled(UUID paymentId) {
+        return paymentId != null && journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                CUSTOMER_ORDER_PAYMENT, paymentId, GOODS_FEE_SETTLED).isPresent();
+    }
+
+    @Transactional
+    public void settleGoodsFeeFromPayable(UUID paymentId, Organization organization,
+                                          BigDecimal fee, String currency) {
+        if (paymentId == null || organization == null || fee == null || fee.signum() <= 0) {
+            return;
+        }
+        if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                CUSTOMER_ORDER_PAYMENT, paymentId, GOODS_FEE_SETTLED).isPresent()) {
+            return;
+        }
+        String normalizedCurrency = normalizeCurrency(currency);
+        BigDecimal normalizedFee = requireCurrencyScale(fee, "fee", currencyScale(normalizedCurrency));
+        LedgerAccount payable = organizationAccount(LedgerAccountType.ORGANIZATION_PAYABLE,
+                normalizedCurrency, organization);
+        LedgerAccount revenue = platformAccount(LedgerAccountType.PLATFORM_REVENUE, normalizedCurrency);
+        LedgerJournal journal = new LedgerJournal();
+        journal.setSourceType(CUSTOMER_ORDER_PAYMENT);
+        journal.setSourceId(paymentId);
+        journal.setEventType(GOODS_FEE_SETTLED);
+        journal.setCurrency(normalizedCurrency);
+        journal.setDescription("Goods fee settled to MyDistro");
+        journal.setSimulated(false);
+        addEntry(journal, payable, LedgerEntryDirection.DEBIT, normalizedFee, normalizedCurrency,
+                "Goods fee deducted from distributor payable");
+        addEntry(journal, revenue, LedgerEntryDirection.CREDIT, normalizedFee, normalizedCurrency,
+                "MyDistro goods fee");
         assertBalanced(journal);
         journalRepository.save(journal);
     }

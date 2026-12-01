@@ -2,6 +2,7 @@ package com.example.distrobackend.controller.admin;
 
 import com.example.distrobackend.dto.CommissionRuleResponse;
 import com.example.distrobackend.dto.CreateCommissionRuleRequest;
+import com.example.distrobackend.dto.CustomerWalletResponse;
 import com.example.distrobackend.dto.LedgerJournalResponse;
 import com.example.distrobackend.dto.CreateSettlementBatchRequest;
 import com.example.distrobackend.dto.PayoutBeneficiaryResponse;
@@ -28,6 +29,7 @@ import com.example.distrobackend.service.PaystackTransactionMatchingService;
 import com.example.distrobackend.service.PaystackSettlementService;
 import com.example.distrobackend.security.AuthenticatedUser;
 import com.example.distrobackend.service.CommissionRuleService;
+import com.example.distrobackend.service.CustomerPaymentWalletService;
 import com.example.distrobackend.service.FinancialLedgerService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +52,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 public class AdminFinancialController {
     private final CommissionRuleService commissionRuleService;
     private final FinancialLedgerService financialLedgerService;
+    private final CustomerPaymentWalletService customerPaymentWalletService;
     private final PaystackSettlementService paystackSettlementService;
     private final ProviderWebhookInboxService webhookInboxService;
     private final PaymentRefundService paymentRefundService;
@@ -75,6 +78,11 @@ public class AdminFinancialController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID ruleId) {
         return commissionRuleService.deactivate(actor, ruleId);
+    }
+
+    @GetMapping("/customer-wallet")
+    public CustomerWalletResponse customerWallet(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return customerPaymentWalletService.settleAndSummarize(null);
     }
 
     @GetMapping("/ledger/journals")

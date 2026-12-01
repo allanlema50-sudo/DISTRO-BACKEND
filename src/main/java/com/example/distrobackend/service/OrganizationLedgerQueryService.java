@@ -2,6 +2,7 @@ package com.example.distrobackend.service;
 
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
+import com.example.distrobackend.dto.CustomerWalletResponse;
 import com.example.distrobackend.dto.OrganizationLedgerBalanceResponse;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
@@ -14,9 +15,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OrganizationLedgerQueryService {
 
-    private final FinancialLedgerService financialLedgerService;
+    private final CustomerPaymentWalletService customerPaymentWalletService;
 
-    @Transactional(readOnly = true)
+    @Transactional
     public OrganizationLedgerBalanceResponse balance(AuthenticatedUser actor, UUID organizationId, String currency) {
         if (actor == null || actor.role() == null) {
             throw new ApiException(ErrorCode.UNAUTHENTICATED);
@@ -39,7 +40,8 @@ public class OrganizationLedgerQueryService {
             }
             default -> throw new ApiException(ErrorCode.ACCESS_DENIED);
         };
+        CustomerWalletResponse wallet = customerPaymentWalletService.settleAndSummarize(target);
         return new OrganizationLedgerBalanceResponse(target, currency,
-                financialLedgerService.payableBalance(target, currency));
+                wallet.distributorPayable(), wallet.collected(), wallet.platformFee());
     }
 }

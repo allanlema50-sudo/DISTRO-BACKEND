@@ -7,5 +7,5 @@ import java.util.List;
 import java.util.UUID;
 
 public record CreateShipmentConsolidationRequest(
-        @NotEmpty @Size(min = 2, max = 50) List<UUID> purchaseOrderShipmentIds) {
+        @NotEmpty @Size(min = 1, max = 50) List<UUID> purchaseOrderShipmentIds) {
 }

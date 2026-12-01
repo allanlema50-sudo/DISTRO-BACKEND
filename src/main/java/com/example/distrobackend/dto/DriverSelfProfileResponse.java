@@ -33,8 +33,7 @@ public record DriverSelfProfileResponse(UUID id, String fullName, String phoneNu
                 vehicle == null ? null : vehicle.getMake(),
                 vehicle == null ? null : vehicle.getModel(),
                 vehicle == null ? null : vehicle.getVehicleType(),
-                vehicle != null && vehicle.isImageAvailable()
-                        ? "/api/v1/vehicles/" + vehicle.getId() + "/image" : null,
+                null,
                 user.isAvatarAvailable() ? "/api/users/" + user.getId() + "/avatar" : null);
     }
 }

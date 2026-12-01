@@ -58,6 +58,9 @@ public class CustomerOrderShare {
     @Column(nullable = false, length = 3)
     private String currency;
 
+    @Column(name = "platform_delivery", nullable = false)
+    private boolean platformDelivery;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;

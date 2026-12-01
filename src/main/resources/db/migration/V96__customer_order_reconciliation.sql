@@ -26,6 +26,7 @@ CREATE TABLE customer_order_shares (
     amount NUMERIC(19, 2) NOT NULL,
     fee_rate_percent NUMERIC(6, 3),
     currency VARCHAR(3) NOT NULL,
+    platform_delivery BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT ck_customer_order_share_type CHECK (share_type IN ('GOODS', 'DELIVERY')),
     CONSTRAINT ck_customer_order_share_status CHECK (status IN ('PENDING', 'HELD', 'CLEARED', 'REFUNDED')),

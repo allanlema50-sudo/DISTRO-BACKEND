@@ -5,8 +5,12 @@ import com.example.distrobackend.service.CustomerOrderReconciliationService;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/admin/customer-order-reconciliation")
@@ -22,5 +26,15 @@ public class AdminCustomerOrderReconciliationController {
     public CustomerOrderReconciliationService.CustomerOrderReconciliationSummary summary(
             @AuthenticationPrincipal AuthenticatedUser actor) {
         return reconciliationService.summary(actor);
+    }
+
+    @PostMapping("/{orderId}/release")
+    public void release(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable UUID orderId) {
+        reconciliationService.releaseHold(actor, orderId);
+    }
+
+    @PostMapping("/{orderId}/refund")
+    public void refund(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable UUID orderId) {
+        reconciliationService.refundHold(actor, orderId);
     }
 }

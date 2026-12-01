@@ -4,6 +4,11 @@ import com.example.distrobackend.Domain.entity.CustomerOrderShare;
 import com.example.distrobackend.Domain.entity.Order;
 import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.Payment;
+import com.example.distrobackend.Domain.entity.User;
+import com.example.distrobackend.Domain.enums.DriverApprovalStatus;
+import com.example.distrobackend.Domain.enums.UserRole;
+import com.example.distrobackend.Domain.enums.UserStatus;
+import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareType;
@@ -24,6 +29,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -38,13 +44,14 @@ class CustomerOrderReconciliationServiceTest {
     private final CustomerDeliveryIssueRepository issueRepository = mock(CustomerDeliveryIssueRepository.class);
     private final CustomerOrderProviderChargeRepository chargeRepository = mock(CustomerOrderProviderChargeRepository.class);
     private final FinancialLedgerService ledger = mock(FinancialLedgerService.class);
+    private final UserRepository userRepository = mock(UserRepository.class);
     private CustomerOrderReconciliationService service;
 
     @BeforeEach
     void setUp() {
         service = new CustomerOrderReconciliationService(
                 orderRepository, shareRepository, issueRepository, chargeRepository,
-                mock(UserRepository.class), ledger);
+                userRepository, ledger);
         ReflectionTestUtils.setField(service, "enabled", true);
         ReflectionTestUtils.setField(service, "feeRatePercent", new BigDecimal("3.00"));
         ReflectionTestUtils.setField(service, "inspectionHours", 24L);
@@ -117,6 +124,49 @@ class CustomerOrderReconciliationServiceTest {
                 eq(delivery.getId()), eq(distributor), eq(new BigDecimal("500.00")), eq("KES"));
         assertEquals(CustomerShareStatus.CLEARED, goods.getStatus());
         assertEquals(CustomerShareStatus.CLEARED, delivery.getStatus());
+    }
+
+    @Test
+    void missingDriverOrganizationIsNotTreatedAsMyDistro() {
+        User driver = new User();
+        driver.setId(UUID.randomUUID());
+        driver.setRole(UserRole.DRIVER);
+        driver.setStatus(UserStatus.INVITED);
+        driver.setDriverApprovalStatus(DriverApprovalStatus.PENDING_REVIEW);
+        when(userRepository.findWithOrganizationById(driver.getId())).thenReturn(Optional.of(driver));
+
+        assertThrows(ApiException.class, () -> service.allocateDelivery(UUID.randomUUID(), driver));
+        verify(shareRepository, never()).save(any());
+
+        Order order = paidOrder();
+        order.setDeliveredAt(OffsetDateTime.now().minusHours(25));
+        CustomerOrderShare delivery = share(order, CustomerShareType.DELIVERY, new BigDecimal("500.00"));
+        delivery.setOrganization(null);
+        delivery.setPlatformDelivery(false);
+        when(shareRepository.findByStatusWithOrder(CustomerShareStatus.PENDING)).thenReturn(List.of(delivery));
+        when(issueRepository.existsByOrder_IdAndStatus(order.getId(), "OPEN")).thenReturn(false);
+
+        assertEquals(0, service.clearDueShares(OffsetDateTime.now()));
+        verify(ledger, never()).recordCustomerOrderDeliveryCleared(any(), any(), any(), any());
+    }
+
+    @Test
+    void superAdminCanReleaseOrRefundAHoldWithoutCreditingTheDistributor() {
+        Order order = paidOrder();
+        CustomerOrderShare goods = share(order, CustomerShareType.GOODS, new BigDecimal("7760.00"));
+        goods.setStatus(CustomerShareStatus.HELD);
+        when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of(goods));
+        when(issueRepository.findByOrder_IdAndStatus(order.getId(), "OPEN")).thenReturn(List.of());
+        var actor = new com.example.distrobackend.security.AuthenticatedUser(
+                UUID.randomUUID(), UserRole.SUPER_ADMIN, null, null, java.time.Instant.now().plusSeconds(60));
+
+        service.releaseHold(actor, order.getId());
+        assertEquals(CustomerShareStatus.PENDING, goods.getStatus());
+
+        goods.setStatus(CustomerShareStatus.HELD);
+        service.refundHold(actor, order.getId());
+        assertEquals(CustomerShareStatus.REFUNDED, goods.getStatus());
+        verify(ledger, never()).recordCustomerOrderShareCleared(any(), any(), any(), any());
     }
 
     private static Order paidOrder() {

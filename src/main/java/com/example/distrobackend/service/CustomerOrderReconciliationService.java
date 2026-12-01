@@ -10,7 +10,9 @@ import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareType;
+import com.example.distrobackend.Domain.enums.DriverApprovalStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
+import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.repository.CustomerDeliveryIssueRepository;
@@ -119,16 +121,26 @@ public class CustomerOrderReconciliationService {
 
     @Transactional
     public void allocateDelivery(UUID orderId, User driver) {
-        if (!enabled) {
+        if (!enabled || driver == null || driver.getId() == null) {
             return;
+        }
+        User loaded = userRepository.findWithOrganizationById(driver.getId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Driver not found"));
+        boolean explicitPoolDriver = loaded.getRole() == UserRole.DRIVER
+                && loaded.getStatus() == UserStatus.ACTIVE
+                && loaded.getDriverApprovalStatus() == DriverApprovalStatus.APPROVED
+                && loaded.getOrganization() == null;
+        if (loaded.getOrganization() == null && !explicitPoolDriver) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "This driver has no organization, so the delivery fee cannot be allocated");
         }
         for (CustomerOrderShare share : shareRepository.findByOrder_Id(orderId)) {
             if (share.getShareType() != CustomerShareType.DELIVERY
                     || share.getStatus() != CustomerShareStatus.PENDING) {
                 continue;
             }
-            Organization driverOrganization = driver == null ? null : driver.getOrganization();
-            share.setOrganization(driverOrganization);
+            share.setOrganization(explicitPoolDriver ? null : loaded.getOrganization());
+            share.setPlatformDelivery(explicitPoolDriver);
             shareRepository.save(share);
         }
     }
@@ -186,6 +198,56 @@ public class CustomerOrderReconciliationService {
     }
 
     @Transactional
+    public void releaseHold(AuthenticatedUser actor, UUID orderId) {
+        requireSuperAdmin(actor);
+        List<CustomerOrderShare> shares = heldShares(orderId);
+        for (CustomerOrderShare share : shares) {
+            share.setStatus(CustomerShareStatus.PENDING);
+        }
+        shareRepository.saveAll(shares);
+        closeOpenIssues(orderId);
+    }
+
+    @Transactional
+    public void refundHold(AuthenticatedUser actor, UUID orderId) {
+        requireSuperAdmin(actor);
+        List<CustomerOrderShare> shares = shareRepository.findByOrder_Id(orderId);
+        if (shares.isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT, "This order has no reconciliation shares");
+        }
+        if (shares.stream().anyMatch(share -> share.getStatus() == CustomerShareStatus.CLEARED)) {
+            throw new ApiException(ErrorCode.CONFLICT, "A cleared share cannot be refunded here");
+        }
+        for (CustomerOrderShare share : shares) {
+            share.setStatus(CustomerShareStatus.REFUNDED);
+        }
+        shareRepository.saveAll(shares);
+        closeOpenIssues(orderId);
+    }
+
+    private void closeOpenIssues(UUID orderId) {
+        for (CustomerDeliveryIssue issue : issueRepository.findByOrder_IdAndStatus(orderId, "OPEN")) {
+            issue.setStatus("RELEASED");
+        }
+    }
+
+    private List<CustomerOrderShare> heldShares(UUID orderId) {
+        List<CustomerOrderShare> shares = shareRepository.findByOrder_Id(orderId).stream()
+                .filter(share -> share.getStatus() == CustomerShareStatus.HELD)
+                .toList();
+        if (shares.isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT, "This order is not on hold");
+        }
+        return shares;
+    }
+
+    private static void requireSuperAdmin(AuthenticatedUser actor) {
+        if (actor == null || actor.role() != UserRole.SUPER_ADMIN) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
+    }
+
+    @Transactional
     public int clearDueShares(OffsetDateTime now) {
         if (!enabled) {
             return 0;
@@ -205,10 +267,20 @@ public class CustomerOrderReconciliationService {
                     || shares.stream().anyMatch(share -> share.getStatus() == CustomerShareStatus.HELD)) {
                 continue;
             }
+            boolean deliveryUnassigned = shares.stream().anyMatch(share ->
+                    share.getShareType() == CustomerShareType.DELIVERY
+                            && !share.isPlatformDelivery()
+                            && share.getOrganization() == null);
+            if (deliveryUnassigned) {
+                continue;
+            }
             for (CustomerOrderShare share : shares) {
                 if (share.getShareType() == CustomerShareType.GOODS) {
                     financialLedgerService.recordCustomerOrderShareCleared(
                             share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency());
+                } else if (share.isPlatformDelivery()) {
+                    financialLedgerService.recordCustomerOrderDeliveryCleared(
+                            share.getId(), null, share.getAmount(), share.getCurrency());
                 } else {
                     financialLedgerService.recordCustomerOrderDeliveryCleared(
                             share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency());
@@ -227,21 +299,31 @@ public class CustomerOrderReconciliationService {
             throw new ApiException(ErrorCode.ACCESS_DENIED);
         }
         Map<UUID, BigDecimal> pending = new LinkedHashMap<>();
+        Map<UUID, BigDecimal> cleared = new LinkedHashMap<>();
         java.util.Set<UUID> feeCounted = new java.util.HashSet<>();
         BigDecimal platformFees = BigDecimal.ZERO;
+        BigDecimal clearedPlatformDelivery = BigDecimal.ZERO;
         for (CustomerOrderShare share : shareRepository.findByStatusWithOrder(CustomerShareStatus.PENDING)) {
-            if (share.getShareType() == CustomerShareType.GOODS && share.getOrganization() != null) {
+            if (share.getOrganization() != null) {
                 pending.merge(share.getOrganization().getId(), share.getAmount(), BigDecimal::add);
             }
             if (share.getOrder().getPlatformFeeAmount() != null && feeCounted.add(share.getOrder().getId())) {
                 platformFees = platformFees.add(share.getOrder().getPlatformFeeAmount());
             }
         }
+        for (CustomerOrderShare share : shareRepository.findByStatusWithOrder(CustomerShareStatus.CLEARED)) {
+            if (share.isPlatformDelivery()) {
+                clearedPlatformDelivery = clearedPlatformDelivery.add(share.getAmount());
+            } else if (share.getOrganization() != null) {
+                cleared.merge(share.getOrganization().getId(), share.getAmount(), BigDecimal::add);
+            }
+        }
         List<UUID> failed = orderRepository.findByReconciliationStatus(CustomerOrderReconciliationStatus.FAILED)
                 .stream().map(Order::getId).toList();
         List<UUID> held = issueRepository.findByStatus("OPEN").stream()
                 .map(issue -> issue.getOrder().getId()).distinct().toList();
-        return new CustomerOrderReconciliationSummary(enabled, feeRatePercent, platformFees, pending, failed, held);
+        return new CustomerOrderReconciliationSummary(
+                enabled, feeRatePercent, platformFees, pending, cleared, clearedPlatformDelivery, failed, held);
     }
 
     private void saveShare(Order order, Organization organization, CustomerShareType type,
@@ -261,7 +343,9 @@ public class CustomerOrderReconciliationService {
             boolean enabled,
             BigDecimal feeRatePercent,
             BigDecimal platformFeesOnPendingOrders,
-            Map<UUID, BigDecimal> pendingGoodsByOrganization,
+            Map<UUID, BigDecimal> pendingByOrganization,
+            Map<UUID, BigDecimal> clearedByOrganization,
+            BigDecimal clearedPlatformDelivery,
             List<UUID> failedOrderIds,
             List<UUID> heldOrderIds
     ) {}

@@ -8,36 +8,46 @@ Render service `srv-dbcb6tnavr4c73a5sg3g`, deploy `dep-dc6kldtbedkc73ft8460`, st
 
 The user confirmed the payment keys on Render are sandbox and test. The key values were not read. `MPESA_BASE_URL` was not changed.
 
-## Part A — live single-distributor flow
+## Part A — live run, 1 Dec 2026, second attempt
 
-No test-login environment variables were set in this process. Names checked included anything containing TEST, DISTRO, LOGIFLOW, ADMIN, LOGIN, or PASSWORD, in the process, user, and machine environments. `DISTRO-BACKEND\.env` is absent. A `SUPABASE_SERVICE_ROLE_KEY` is present and was not used, because this run is API-only.
+The test logins were present in the user environment. They were used and are not written here. No database connection was used. No payment was initiated.
 
-No request was sent. No order, payment, ledger row, trip, driver, or vehicle was created. Real accounts were not used.
-
-| Step | Result | Endpoint |
+| Step | Result | Endpoint and response |
 | --- | --- | --- |
-| Customer order | BLOCKED | `POST /api/v1/orders` was not called. No test customer or TEST- distributor login was available. |
-| Sandbox payment | BLOCKED | `POST /api/v1/payments/initiate` was not called. This is not a payment failure. |
-| Callback | BLOCKED | `POST /api/v1/payments/mpesa/callback` was not called. |
-| Ledger credit | BLOCKED | No capture was posted. The deployed code still credits the full amount to the distributor. |
-| Pack | BLOCKED | Not reached. |
-| Create trip | BLOCKED | Not reached. `POST /api/v1/trips`. |
-| Assign driver and vehicle | BLOCKED | Not reached. `PATCH /api/v1/trips/{id}/assign`. |
-| Dispatch | BLOCKED | Not reached. `POST /api/v1/trips/{id}/dispatch`. |
-| Location post | BLOCKED | Not reached. `POST /api/v1/trips/{id}/location`. |
-| Tracking read | BLOCKED | Not reached. `GET /api/v1/trips/{id}/tracking`. |
-| Delivery OTP | BLOCKED | Not reached. No OTP was read or stored. |
-| DELIVERED | BLOCKED | `POST /api/v1/trips/{tripId}/stops/{stopId}/confirm` was not called. |
+| Super admin sign-in | PASS | `POST /api/auth/login` returned 200. |
+| Customer sign-in | PASS | `POST /api/auth/login` returned 200. |
+| TEST distributor | PASS | `POST /api/organizations` returned 201. Id `a40ea539-8cdd-482b-9b03-c4a4a71e5581`, name `TEST-Distributor Part A`. |
+| Distributor stock | FAIL | `POST /api/admin/stock` returned 400 `BAD_REQUEST`: platform stock creation supports manufacturer source inventory only. |
+| TEST vehicle | PASS | `POST /api/v1/vehicles` returned 201. Id `99afb003-ca41-4890-8770-478bcb410471`, plate `TEST PARTA 1`, organization is the TEST distributor, status `ACTIVE`. |
+| TEST manufacturer | PASS | `POST /api/organizations` returned 201. Id `3079acf5-f526-4e79-b7ef-7c3bef87b1d3`, name `TEST-Manufacturer Part A`. |
+| TEST product | PASS | `POST /api/admin/stock` returned 201. Id `00277075-0376-4058-827c-32073eb9c208`, sku `TEST-PARTA-MFG`, name `TEST-Product Part A`, price 5, quantity 5. It belongs to the manufacturer. |
+| Customer order | FAIL | `POST /api/v1/orders` returned 403 `ACCESS_DENIED`: stock item does not belong to the selected organization. A customer order requires a distributor offer. Creating an offer requires a distributor administrator. An invitation token is emailed and is not returned by the API, and no distributor login was provided. |
+| Sandbox payment | BLOCKED | `POST /api/v1/payments/initiate` was not called. This is not a payment, callback, or ledger failure. |
+| Callback | BLOCKED | Not called. |
+| Ledger credit | BLOCKED | Not called. |
+| Pack | BLOCKED | Not reached. Pack is limited to distributor staff. |
+| Create trip | BLOCKED | Not reached. `POST /api/v1/trips` requires an organization identity, which the super admin token does not have. |
+| Assign driver and vehicle | BLOCKED | Not reached. No spare phone was available, so no TEST driver was created. The customer phone was not reused. |
+| Dispatch | BLOCKED | Not reached. |
+| Location post | BLOCKED | Not reached. |
+| Tracking read | BLOCKED | Not reached. |
+| Delivery OTP | BLOCKED | Not reached. No OTP was read. |
+| DELIVERED | BLOCKED | Not reached. |
 
-Records created: none.
+Records created, and not deleted:
 
-To run this on the live API, set test logins in the environment and say to continue. Suggested names, values not stored here: `TEST_SUPER_ADMIN_EMAIL`, `TEST_SUPER_ADMIN_PASSWORD`, `TEST_CUSTOMER_EMAIL`, `TEST_CUSTOMER_PASSWORD`, `TEST_CUSTOMER_PHONE`.
+- Organization `a40ea539-8cdd-482b-9b03-c4a4a71e5581`, `TEST-Distributor Part A`
+- Vehicle `99afb003-ca41-4890-8770-478bcb410471`, `TEST PARTA 1`
+- Organization `3079acf5-f526-4e79-b7ef-7c3bef87b1d3`, `TEST-Manufacturer Part A`
+- Stock item `00277075-0376-4058-827c-32073eb9c208`, `TEST-Product Part A`
+
+No order, payment, ledger row, trip, or driver was created.
 
 ## Reconciliation
 
 Built on local branch `feature/customer-order-reconciliation`. Not pushed, not migrated, not deployed. The flag is off by default, so deployed and local behavior stays the full distributor credit until `CUSTOMER_ORDER_RECONCILIATION_ENABLED=true`.
 
-When the flag is on, a verified customer payment whose amount matches goods plus delivery posts the full amount to `PLATFORM_CLEARING`, takes a goods fee (default 3 percent, half-up, saved on the order), and leaves the distributor goods share `PENDING`. The delivery share stays unallocated until dispatch, then follows the driver's organization. A driver with no organization is MyDistro. Shares clear 24 hours after `delivered_at` if no open issue. `POST /api/v1/orders/{orderId}/issues` holds the order. Pack and dispatch refuse a failed reconciliation or a hold. A repeated capture does not post twice. Provider charge rows are stored with a null amount and payer `UNDECIDED`. Payout still uses only `ORGANIZATION_PAYABLE`, so pending and held shares cannot be paid out. Wholesale commission is unchanged. Old orders with no reconciliation status keep the old path.
+When the flag is on, a verified customer payment whose amount matches goods plus delivery posts the full amount to `PLATFORM_CLEARING`, takes a goods fee (default 3 percent, half-up, saved on the order), and leaves the distributor goods share `PENDING`. The delivery share stays unallocated until dispatch. It is credited to MyDistro only when the driver is reloaded and is an active, approved driver with no organization. Any other missing organization stops allocation and does not clear the delivery fee. A distributor-created driver is saved with that distributor's organization. Shares clear 24 hours after `delivered_at` if no open issue. `POST /api/v1/orders/{orderId}/issues` holds the order. Super admin `POST /api/v1/admin/customer-order-reconciliation/{orderId}/release` returns a hold to pending. `POST /api/v1/admin/customer-order-reconciliation/{orderId}/refund` marks shares refunded and does not credit the distributor. `GET /api/v1/admin/customer-order-reconciliation` returns the fee rate, platform fees, pending balances, cleared balances, cleared MyDistro delivery, and failed and held order ids. Pack and dispatch refuse a failed reconciliation or a hold. A repeated capture does not post twice. Provider charge rows are stored with a null amount and payer `UNDECIDED`. Payout still uses only `ORGANIZATION_PAYABLE`. Wholesale commission is unchanged. Old orders with no reconciliation status keep the old path. This is not deployed.
 
 Worked example, own driver: goods 8000, delivery 500, fee 240, distributor 8260, MyDistro 240. Paid 8500.
 
@@ -56,7 +66,17 @@ Worked example, own driver: goods 8000, delivery 500, fee 240, distributor 8260,
 .\mvnw.cmd "-Dtest=CustomerOrderReconciliationServiceTest,OrganizationPayoutPendingShareTest" -DfailIfNoTests=false test
 ```
 
-Result: Tests run: 5, Failures: 0. Finished 2026-12-01T11:45:32+03:00. JDK 21. No migration was applied.
+Result: Tests run: 7, Failures: 0. Finished 2026-12-01T11:58:40+03:00. JDK 21. No migration was applied.
+
+Covered by `CustomerOrderReconciliationServiceTest`:
+
+- Duplicate capture: `verifiedPaymentHoldsTheMoneyAndDoesNotCreditTheDistributorYet` calls the verified-payment method twice and expects one hold.
+- Hold: `heldOrderDoesNotClear`.
+- Before and after 24 hours: `clearingWaitsUntil24HoursAfterDelivery`.
+- Missing driver organization: `missingDriverOrganizationIsNotTreatedAsMyDistro`.
+- Release and refund: `superAdminCanReleaseOrRefundAHoldWithoutCreditingTheDistributor`.
+
+`OrganizationPayoutPendingShareTest` checks that a zero cleared payable balance cannot be paid out.
 
 ### Rollback
 

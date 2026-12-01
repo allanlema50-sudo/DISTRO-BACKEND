@@ -13,6 +13,7 @@ import com.example.distrobackend.integration.notification.EmailProviderClient;
 import lombok.extern.slf4j.Slf4j;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;
@@ -48,6 +49,9 @@ public class TripService {
     private final PurchaseOrderShipmentService purchaseOrderShipmentService;
     private final ActivityAuditService activityAuditService;
     private final RoutePlanningService routePlanningService;
+
+    @Autowired(required = false)
+    private CustomerOrderReconciliationService customerOrderReconciliationService;
 
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
@@ -722,6 +726,9 @@ public class TripService {
                     continue;
                 }
                 if (stop.getOrder() != null) {
+                    if (customerOrderReconciliationService != null) {
+                        customerOrderReconciliationService.allocateDelivery(stop.getOrder().getId(), trip.getRider());
+                    }
                     orderService.dispatchFromTrip(actor, stop.getOrder().getId());
                     shipmentService.updateOrderDispatched(stop.getOrder().getId(), trip.getId(), actor);
                     otpService.issueDelivery(stop.getOrder().getCustomer(), stop);

@@ -1,5 +1,6 @@
 package com.example.distrobackend.Domain.entity;
 
+import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.OrderStatus;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -85,6 +86,16 @@ public class Order {
 
     @Column(name = "delivered_at")
     private OffsetDateTime deliveredAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reconciliation_status", length = 20)
+    private CustomerOrderReconciliationStatus reconciliationStatus;
+
+    @Column(name = "platform_fee_rate_percent", precision = 6, scale = 3)
+    private BigDecimal platformFeeRatePercent;
+
+    @Column(name = "platform_fee_amount", precision = 19, scale = 2)
+    private BigDecimal platformFeeAmount;
 
     @Column(name = "delivery_email_status", nullable = false, length = 20)
     private String deliveryEmailStatus = "NOT_REQUESTED";

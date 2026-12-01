@@ -53,6 +53,8 @@ public class OrganizationPayoutService {
             }
             return OrganizationPayoutResponse.from(existing);
         }
+        // Pending and held customer-order shares are not in this balance.
+        // Only cleared ORGANIZATION_PAYABLE entries can be paid out.
         BigDecimal balance = financialLedgerService.payableBalance(organization.getId(), normalizedCurrency);
         if (balance.signum() <= 0) {
             throw new ApiException(ErrorCode.CONFLICT, balance.signum() < 0

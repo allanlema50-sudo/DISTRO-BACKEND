@@ -6,5 +6,7 @@ import java.util.UUID;
 public record OrganizationLedgerBalanceResponse(
         UUID organizationId,
         String currency,
-        BigDecimal payableBalance
+        BigDecimal payableBalance,
+        BigDecimal collected,
+        BigDecimal platformFee
 ) {}

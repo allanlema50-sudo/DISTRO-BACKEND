@@ -23,6 +23,11 @@ public interface LedgerJournalRepository extends JpaRepository<LedgerJournal, UU
     Optional<LedgerJournal> findBySourceTypeAndSourceIdAndEventType(String sourceType, UUID sourceId,
                                                                      String eventType);
 
+    @EntityGraph(attributePaths = {"entries", "entries.account", "entries.account.organization"})
+    @Query("select j from LedgerJournal j where j.sourceType = :sourceType and j.eventType = :eventType")
+    List<LedgerJournal> findBySourceTypeAndEventType(@Param("sourceType") String sourceType,
+                                                      @Param("eventType") String eventType);
+
     @Query("select j.id from LedgerJournal j order by j.createdAt desc, j.id desc")
     Page<UUID> findPageIds(Pageable pageable);
 

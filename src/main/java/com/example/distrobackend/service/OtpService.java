@@ -10,8 +10,11 @@ import com.example.distrobackend.Domain.enums.OtpStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.dto.DeliveryOtpResponse;
+import com.example.distrobackend.integration.notification.EmailProviderClient;
 import com.example.distrobackend.repository.OtpVerificationRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -26,7 +29,11 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OtpService {
+
+    @Autowired(required = false)
+    private EmailProviderClient emailProviderClient;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -78,13 +85,15 @@ public class OtpService {
                 .forEach(old -> old.setStatus(OtpStatus.EXPIRED));
 
         String code = String.format("%06d", RANDOM.nextInt(1_000_000));
+        boolean resetByEmail = purpose == OtpPurpose.PASSWORD_RESET && canEmail(user);
 
         OtpVerification otp = new OtpVerification();
         otp.setUser(user);
-        boolean emailDelivery = "resend".equalsIgnoreCase(otpProvider)
+        boolean emailDelivery = resetByEmail
+                || "resend".equalsIgnoreCase(otpProvider)
                 || "mailgun".equalsIgnoreCase(otpProvider)
                 || "brevo".equalsIgnoreCase(otpProvider);
-        otp.setDestination(emailDelivery ? user.getEmail() : user.getPhoneNumber());
+        otp.setDestination(emailDelivery && user.getEmail() != null ? user.getEmail() : user.getPhoneNumber());
         otp.setCodeHash(passwordEncoder.encode(code));
         otp.setPurpose(purpose);
         otp.setStatus(OtpStatus.PENDING);
@@ -93,7 +102,11 @@ public class OtpService {
         repository.save(otp);
 
         try {
-            otpSender.send(user, purpose, code, ttlMinutes);
+            if (resetByEmail) {
+                deliverPasswordReset(user, code, ttlMinutes);
+            } else {
+                otpSender.send(user, purpose, code, ttlMinutes);
+            }
         } catch (ApiException ex) {
             // ApiException is generally excluded from rollback here so cooldown and failed-attempt
             // state can be returned to the caller. Delivery failures are different: a pending OTP
@@ -224,5 +237,31 @@ public class OtpService {
         }
         otp.setStatus(OtpStatus.VERIFIED);
         otp.setVerifiedAt(now);
+    }
+
+    private boolean canEmail(User user) {
+        return emailProviderClient != null
+                && emailProviderClient.isConfigured()
+                && user.getEmail() != null
+                && !user.getEmail().isBlank();
+    }
+
+    /**
+     * A password reset goes to the email on the account. SMS is only the fallback when
+     * that mailbox cannot be reached, so a customer who still has the address can finish.
+     */
+    private void deliverPasswordReset(User user, String code, long minutes) {
+        try {
+            emailProviderClient.send(user.getEmail().trim(), "Your MyDistro password reset code",
+                    "Your password reset code is " + code + ". It expires in " + minutes + " minutes.");
+        } catch (RuntimeException emailFailure) {
+            log.warn("Password reset email was not accepted; trying the phone channel");
+            try {
+                otpSender.send(user, OtpPurpose.PASSWORD_RESET, code, minutes);
+            } catch (RuntimeException phoneFailure) {
+                throw emailFailure instanceof ApiException api ? api
+                        : new ApiException(ErrorCode.INTERNAL_ERROR, "Email OTP provider unavailable");
+            }
+        }
     }
 }

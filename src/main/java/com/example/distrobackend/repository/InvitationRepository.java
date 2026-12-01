@@ -39,4 +39,8 @@ public interface InvitationRepository
     );
 
     Optional<Invitation> findTopByInvitedUser_IdOrderByCreatedAtDesc(UUID userId);
+
+    List<Invitation> findByInvitedUser_Id(UUID userId);
+
+    List<Invitation> findByEmailIgnoreCaseAndStatus(String email, InvitationStatus status);
 }

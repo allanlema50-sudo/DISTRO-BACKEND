@@ -3,6 +3,7 @@ package com.example.distrobackend.controller;
 
 
 
+import com.example.distrobackend.dto.UpdateMyProfileRequest;
 import com.example.distrobackend.dto.UserResponse;
 import com.example.distrobackend.dto.ChangePasswordRequest;
 import com.example.distrobackend.dto.MessageResponse;
@@ -45,6 +46,12 @@ public class UserController {
     @GetMapping
     public UserResponse me(@AuthenticationPrincipal AuthenticatedUser me) {
         return authService.getProfile(me.userId());
+    }
+
+    @PutMapping
+    public UserResponse updateMe(@AuthenticationPrincipal AuthenticatedUser me,
+                                 @Valid @RequestBody UpdateMyProfileRequest request) {
+        return userService.updateMyProfile(me.userId(), request);
     }
 
     @PostMapping(value = "/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

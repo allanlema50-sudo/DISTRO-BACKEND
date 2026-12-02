@@ -71,11 +71,12 @@ class CustomerOrderReconciliationServiceTest {
     }
 
     @Test
-    void verifiedPaymentHoldsTheMoneyAndDoesNotCreditTheDistributorYet() {
+    void verifiedPaymentCreditsTheDistributorGoodsShareImmediately() {
         Order order = paidOrder();
         Payment payment = payment(order);
         when(orderRepository.findByIdWithOwnershipForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of());
+        when(shareRepository.save(any(CustomerOrderShare.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(ledger.recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"), "KES")).thenReturn(true);
 
         service.captureVerifiedCustomerPayment(order, payment);
@@ -83,12 +84,15 @@ class CustomerOrderReconciliationServiceTest {
 
         verify(ledger, times(1)).recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"), "KES");
         verify(ledger).recordCustomerOrderPlatformFee(order.getId(), new BigDecimal("240.00"), "KES");
+        verify(ledger).recordCustomerOrderShareCleared(
+                any(), eq(order.getOrganization()), eq(new BigDecimal("7760.00")), eq("KES"));
         verify(ledger, never()).recordCustomerOrderCapture(any(), any(), any(), any());
         ArgumentCaptor<CustomerOrderShare> shares = ArgumentCaptor.forClass(CustomerOrderShare.class);
-        verify(shareRepository, times(2)).save(shares.capture());
+        verify(shareRepository, times(3)).save(shares.capture());
         assertEquals(new BigDecimal("7760.00"), shares.getAllValues().get(0).getAmount());
-        assertEquals(CustomerShareStatus.PENDING, shares.getAllValues().get(0).getStatus());
-        assertEquals(new BigDecimal("500.00"), shares.getAllValues().get(1).getAmount());
+        assertEquals(CustomerShareStatus.CLEARED, shares.getAllValues().get(0).getStatus());
+        assertEquals(new BigDecimal("500.00"), shares.getAllValues().get(2).getAmount());
+        assertEquals(CustomerShareStatus.PENDING, shares.getAllValues().get(2).getStatus());
         assertEquals(CustomerOrderReconciliationStatus.RECONCILED, order.getReconciliationStatus());
         assertEquals(new BigDecimal("3.00"), order.getPlatformFeeRatePercent());
     }

@@ -494,6 +494,52 @@ public class PaymentService {
         return true;
     }
 
+    /**
+     * Confirms a pending Daraja payment when Safaricom's own status query says
+     * it succeeded. A missing callback used to leave the order on "awaiting
+     * payment" until the reservation expired. Anything other than success is
+     * left pending so a status check never fails or releases a payment the
+     * customer may still complete.
+     */
+    @Transactional
+    public void confirmPendingFromProvider(AuthenticatedUser actor, UUID orderId) {
+        try {
+            Order order = orderRepository.findByIdWithOwnershipForUpdate(orderId).orElse(null);
+            if (order == null || order.getStatus() != OrderStatus.PENDING) {
+                return;
+            }
+            requireOrderAccess(actor, order);
+            Payment payment = paymentRepository.findByOrderIdForUpdate(orderId).orElse(null);
+            if (payment == null || payment.getProvider() == PaymentProvider.PAYSTACK
+                    || payment.getStatus() != PaymentStatus.PENDING
+                    || isBlank(payment.getMpesaCheckoutRequestId())) {
+                return;
+            }
+            MpesaQueryResult result = queryMpesaPayment(payment.getMpesaCheckoutRequestId());
+            if (result.resultCode() != 0) {
+                return;
+            }
+            OffsetDateTime confirmedAt = OffsetDateTime.now();
+            payment.setStatus(PaymentStatus.RECONCILED);
+            payment.setConfirmedAt(confirmedAt);
+            payment.setFailureReason(null);
+            payment.setReconciledAt(confirmedAt);
+            payment.setReconciledNote("Confirmed by Daraja STK query from the payment status check");
+            payment.setCallbackRawPayload(Map.of(
+                    "source", "DARAJA_STK_QUERY",
+                    "checkoutRequestId", payment.getMpesaCheckoutRequestId(),
+                    "resultCode", result.resultCode(),
+                    "resultDescription", result.resultDescription() == null
+                            ? "" : result.resultDescription()));
+            paymentRepository.save(payment);
+            auditPayment(payment, true);
+            orderService.confirmPaidOrder(orderId);
+            captureCustomerPayment(order, payment);
+        } catch (RuntimeException ex) {
+            log.warn("Pending M-Pesa payment for order {} was left unchanged: {}", orderId, ex.getMessage());
+        }
+    }
+
     @Transactional(readOnly = true)
     public PaymentStatusResponse getPaymentStatus(AuthenticatedUser actor, UUID orderId) {
         Payment payment = paymentRepository.findByOrderId(orderId)

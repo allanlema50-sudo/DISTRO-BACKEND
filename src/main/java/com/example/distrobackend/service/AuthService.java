@@ -1,6 +1,7 @@
 package com.example.distrobackend.service;
 
 
+import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.OtpPurpose;
 import com.example.distrobackend.Domain.enums.OrganizationStatus;
@@ -139,6 +140,7 @@ public class AuthService {
         if (user.getStatus() == UserStatus.INVITED) {
             throw new ApiException(ErrorCode.ACCOUNT_INVITED);
         }
+        requireApprovedOrganization(user);
         if (user.getRole() == UserRole.DRIVER
                 && user.getDriverApprovalStatus() == DriverApprovalStatus.REJECTED) {
             throw new ApiException(ErrorCode.DRIVER_APPROVAL_REJECTED);
@@ -175,6 +177,7 @@ public class AuthService {
         if (user.getStatus() == UserStatus.INVITED) {
             throw new ApiException(ErrorCode.ACCOUNT_INVITED);
         }
+        requireApprovedOrganization(user);
         return issueTokens(user);
     }
 
@@ -300,6 +303,17 @@ public class AuthService {
 
     private static boolean isBlank(String s) {
         return s == null || s.isBlank();
+    }
+
+    private static void requireApprovedOrganization(User user) {
+        Organization organization = user.getOrganization();
+        if (organization == null || organization.getStatus() == OrganizationStatus.ACTIVE) {
+            return;
+        }
+        if (organization.getStatus() == OrganizationStatus.SUSPENDED) {
+            throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED);
+        }
+        throw new ApiException(ErrorCode.ACCOUNT_PENDING_APPROVAL);
     }
 
     private static boolean requiresPhoneVerification(User user) {

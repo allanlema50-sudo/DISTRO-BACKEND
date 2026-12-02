@@ -147,7 +147,14 @@ public class CustomerOrderReconciliationService {
             }
             share.setOrganization(explicitPoolDriver ? null : loaded.getOrganization());
             share.setPlatformDelivery(explicitPoolDriver);
-            shareRepository.save(share);
+            if (explicitPoolDriver) {
+                share.setStatus(CustomerShareStatus.CLEARED);
+                shareRepository.save(share);
+                financialLedgerService.recordCustomerOrderDeliveryCleared(
+                        share.getId(), null, share.getAmount(), share.getCurrency());
+            } else {
+                shareRepository.save(share);
+            }
         }
     }
 

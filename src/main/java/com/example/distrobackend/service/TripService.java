@@ -318,9 +318,21 @@ public class TripService {
         if (rider.getRole() != UserRole.DRIVER || (!superAdmin && !platformDriver && !sameOrganization)) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Rider is not valid for this organization");
         }
-        if (platformDriver && (actor == null || actor.role() != UserRole.SUPER_ADMIN)) {
-            throw new ApiException(ErrorCode.ACCESS_DENIED,
-                    "Only a Super Admin can dispatch a Mydistro pool driver to an organization trip");
+        if (platformDriver && !superAdmin) {
+            boolean employer = actor != null && actor.organizationId() != null
+                    && trip.getOrganization().getId().equals(actor.organizationId())
+                    && (actor.role() == UserRole.DISTRIBUTOR_ADMIN
+                    || actor.role() == UserRole.DISTRIBUTOR_STAFF
+                    || actor.role() == UserRole.MANUFACTURER_ADMIN
+                    || actor.role() == UserRole.MANUFACTURER_STAFF);
+            if (!employer) {
+                throw new ApiException(ErrorCode.ACCESS_DENIED,
+                        "Only the organization or a super admin can hire a MyDistro driver");
+            }
+            if (userRepository.countApprovedDrivers(trip.getOrganization().getId()) > 0) {
+                throw new ApiException(ErrorCode.CONFLICT,
+                        "This organization has its own drivers, so a MyDistro driver cannot be hired");
+            }
         }
         if (rider.getStatus() != UserStatus.ACTIVE
                 || rider.getDriverApprovalStatus() != DriverApprovalStatus.APPROVED) {
@@ -345,6 +357,13 @@ public class TripService {
             trip.setVehicle(null);
         }
         trip.setRider(rider);
+        if (platformDriver && customerOrderReconciliationService != null && trip.getStops() != null) {
+            for (TripStop stop : trip.getStops()) {
+                if (stop.getOrder() != null) {
+                    customerOrderReconciliationService.allocateDelivery(stop.getOrder().getId(), rider);
+                }
+            }
+        }
         Trip saved = tripRepository.save(trip);
         String driverName = rider.getFullName() == null ? "Driver" : rider.getFullName();
         auditDelivery(actor, saved, "DRIVER_ASSIGNED",
@@ -696,7 +715,8 @@ public class TripService {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
                     "Only a scheduled trip can be dispatched");
         }
-        if (trip.getRider() == null || trip.getVehicle() == null) {
+        boolean platformDriver = trip.getRider() != null && trip.getRider().getOrganization() == null;
+        if (trip.getRider() == null || (trip.getVehicle() == null && !platformDriver)) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "Assign an approved driver and active vehicle before dispatch");
         }

@@ -93,6 +93,7 @@ public class PaymentController {
     public ResponseEntity<PaymentStatusResponse> getPaymentStatus(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID orderId) {
+        paymentService.confirmPendingFromProvider(actor, orderId);
         return ResponseEntity.ok(paymentService.getPaymentStatus(actor, orderId));
     }
 }

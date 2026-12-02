@@ -99,6 +99,19 @@ public class CustomerPaymentWalletService {
             }
             collected = collected.add(amount(capture, LedgerAccountType.ORGANIZATION_PAYABLE, LedgerEntryDirection.CREDIT));
         }
+        for (LedgerJournal cleared : financialLedgerService.customerShareClearances()) {
+            Organization beneficiary = payableBeneficiary(cleared);
+            if (beneficiary == null) {
+                continue;
+            }
+            if (organizationId != null && !organizationId.equals(beneficiary.getId())) {
+                continue;
+            }
+            if (cleared.getCurrency() != null) {
+                currency = cleared.getCurrency();
+            }
+            collected = collected.add(amount(cleared, LedgerAccountType.ORGANIZATION_PAYABLE, LedgerEntryDirection.CREDIT));
+        }
         for (LedgerJournal feeJournal : financialLedgerService.customerGoodsFeeJournals()) {
             Organization beneficiary = payableBeneficiary(feeJournal);
             if (organizationId != null && (beneficiary == null || !organizationId.equals(beneficiary.getId()))) {

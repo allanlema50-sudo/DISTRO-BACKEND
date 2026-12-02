@@ -99,8 +99,12 @@ public class CustomerOrderReconciliationService {
         if (split.fee().signum() > 0) {
             financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency());
         }
-        saveShare(order, order.getOrganization(), CustomerShareType.GOODS, split.goodsShare(),
-                feeRatePercent, payment.getCurrency());
+        CustomerOrderShare goodsShare = saveShare(order, order.getOrganization(), CustomerShareType.GOODS,
+                split.goodsShare(), feeRatePercent, payment.getCurrency());
+        goodsShare.setStatus(CustomerShareStatus.CLEARED);
+        shareRepository.save(goodsShare);
+        financialLedgerService.recordCustomerOrderShareCleared(
+                goodsShare.getId(), order.getOrganization(), split.goodsShare(), payment.getCurrency());
         if (split.delivery().signum() > 0) {
             saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null, payment.getCurrency());
         }
@@ -334,8 +338,8 @@ public class CustomerOrderReconciliationService {
                 platformFeeIncome, clearedPlatformDelivery);
     }
 
-    private void saveShare(Order order, Organization organization, CustomerShareType type,
-                           BigDecimal amount, BigDecimal rate, String currency) {
+    private CustomerOrderShare saveShare(Order order, Organization organization, CustomerShareType type,
+                                         BigDecimal amount, BigDecimal rate, String currency) {
         CustomerOrderShare share = new CustomerOrderShare();
         share.setOrder(order);
         share.setOrganization(organization);
@@ -345,6 +349,7 @@ public class CustomerOrderReconciliationService {
         share.setFeeRatePercent(rate);
         share.setCurrency(currency);
         shareRepository.save(share);
+        return share;
     }
 
     public record CustomerOrderReconciliationSummary(

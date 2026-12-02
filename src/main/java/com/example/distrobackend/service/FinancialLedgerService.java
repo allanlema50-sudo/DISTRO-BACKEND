@@ -189,13 +189,14 @@ public class FinancialLedgerService {
         journalRepository.save(journal);
     }
 
-    /**
-     * Moves a goods fee off a distributor payable that was credited the full
-     * customer payment. A second call for the same payment is a no-op.
-     */
     @Transactional(readOnly = true)
     public java.util.List<LedgerJournal> customerPaymentCaptures() {
         return journalRepository.findBySourceTypeAndEventType(CUSTOMER_ORDER_PAYMENT, CAPTURE_EVENT);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<LedgerJournal> customerShareClearances() {
+        return journalRepository.findBySourceTypeAndEventType("CUSTOMER_ORDER_SHARE", "SHARE_CLEARED");
     }
 
     @Transactional(readOnly = true)
@@ -209,6 +210,10 @@ public class FinancialLedgerService {
                 CUSTOMER_ORDER_PAYMENT, paymentId, GOODS_FEE_SETTLED).isPresent();
     }
 
+    /**
+     * Moves a goods fee off a distributor payable that was credited the full
+     * customer payment. A second call for the same payment is a no-op.
+     */
     @Transactional
     public void settleGoodsFeeFromPayable(UUID paymentId, Organization organization,
                                           BigDecimal fee, String currency) {

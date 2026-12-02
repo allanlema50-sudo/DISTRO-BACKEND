@@ -16,6 +16,7 @@ import com.example.distrobackend.Util.PhoneNormalizer;
 import com.example.distrobackend.dto.DriverRegistrationRequest;
 import com.example.distrobackend.dto.DriverLocationRequest;
 import com.example.distrobackend.dto.DriverResponse;
+import com.example.distrobackend.dto.PlatformDriverResponse;
 import com.example.distrobackend.dto.DriverSelfProfileResponse;
 import com.example.distrobackend.dto.UpdateDriverAvailabilityRequest;
 import com.example.distrobackend.dto.UpdateDriverRequest;
@@ -139,6 +140,32 @@ public class DriverService {
             driverLoginEmailService.sendTemporaryPassword(saved.getEmail(), temporaryPassword);
         }
         return DriverResponse.from(saved, savedProfile);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<PlatformDriverResponse> listPlatformDrivers(AuthenticatedUser actor) {
+        if (actor == null) {
+            throw new ApiException(ErrorCode.UNAUTHENTICATED);
+        }
+        boolean employer = actor.role() == UserRole.DISTRIBUTOR_ADMIN
+                || actor.role() == UserRole.DISTRIBUTOR_STAFF
+                || actor.role() == UserRole.MANUFACTURER_ADMIN
+                || actor.role() == UserRole.MANUFACTURER_STAFF;
+        if (actor.role() != UserRole.SUPER_ADMIN && !employer) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
+        if (employer) {
+            if (actor.organizationId() == null) {
+                throw new ApiException(ErrorCode.ACCESS_DENIED);
+            }
+            if (userRepository.countApprovedDrivers(actor.organizationId()) > 0) {
+                return java.util.List.of();
+            }
+        }
+        return userRepository.findApprovedPlatformDrivers().stream()
+                .map(driver -> new PlatformDriverResponse(
+                        driver.getId(), driver.getFullName(), driver.getPhoneNumber()))
+                .toList();
     }
 
     @Transactional

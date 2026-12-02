@@ -9,6 +9,7 @@ import com.example.distrobackend.dto.DriverRegistrationRequest;
 import com.example.distrobackend.dto.DriverOperationalStatusRequest;
 import com.example.distrobackend.dto.DriverLocationRequest;
 import com.example.distrobackend.dto.DriverResponse;
+import com.example.distrobackend.dto.PlatformDriverResponse;
 import com.example.distrobackend.dto.DriverSelfProfileResponse;
 import com.example.distrobackend.dto.UpdateDriverAvailabilityRequest;
 import com.example.distrobackend.dto.UpdateDriverRequest;
@@ -34,6 +35,7 @@ import org.springframework.http.MediaType;
 import com.example.distrobackend.dto.UserResponse;
 import com.example.distrobackend.service.UserService;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -69,6 +71,11 @@ public class DriverController {
         DriverStatusFilter statusFilter = parseStatus(status);
         return driverService.list(actor, organizationId, statusFilter.userStatus(),
                 statusFilter.approvalStatus(), parseAvailability(availability), pageable);
+    }
+
+    @GetMapping("/platform")
+    public List<PlatformDriverResponse> platformDrivers(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return driverService.listPlatformDrivers(actor);
     }
 
     @PostMapping(value = "/{driverId}/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

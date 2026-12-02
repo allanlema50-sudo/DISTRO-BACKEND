@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -211,6 +212,9 @@ class CustomerOrderReconciliationServiceTest {
 
         assertNull(delivery.getOrganization());
         assertEquals(true, delivery.isPlatformDelivery());
+        assertEquals(CustomerShareStatus.CLEARED, delivery.getStatus());
+        verify(ledger).recordCustomerOrderDeliveryCleared(
+                any(), isNull(), eq(new BigDecimal("700.00")), eq("KES"));
         assertEquals(new BigDecimal("850.00"), split.fee().add(split.delivery()));
     }
 

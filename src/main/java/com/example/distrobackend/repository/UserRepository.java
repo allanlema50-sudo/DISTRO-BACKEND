@@ -81,6 +81,20 @@ public interface UserRepository  extends JpaRepository<User, UUID> {
 
     long countByOrganization_Id(UUID organizationId);
 
+    @Query("select count(u) from User u where u.organization.id = :organizationId "
+            + "and u.role = com.example.distrobackend.Domain.enums.UserRole.DRIVER "
+            + "and u.status = com.example.distrobackend.Domain.enums.UserStatus.ACTIVE "
+            + "and u.driverApprovalStatus = com.example.distrobackend.Domain.enums.DriverApprovalStatus.APPROVED")
+    long countApprovedDrivers(@Param("organizationId") UUID organizationId);
+
+    @EntityGraph(attributePaths = "organization")
+    @Query("select u from User u where u.organization is null "
+            + "and u.role = com.example.distrobackend.Domain.enums.UserRole.DRIVER "
+            + "and u.status = com.example.distrobackend.Domain.enums.UserStatus.ACTIVE "
+            + "and u.driverApprovalStatus = com.example.distrobackend.Domain.enums.DriverApprovalStatus.APPROVED "
+            + "order by u.fullName")
+    java.util.List<User> findApprovedPlatformDrivers();
+
     long countByBaseWarehouse_IdAndStatus(
             UUID warehouseId, com.example.distrobackend.Domain.enums.UserStatus status);
 

@@ -4,8 +4,10 @@ import com.example.distrobackend.Domain.entity.AccessRequest;
 import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.AccessRequestStatus;
+import com.example.distrobackend.Domain.enums.OrganizationStatus;
 import com.example.distrobackend.Domain.enums.Organizationtype;
 import com.example.distrobackend.Domain.enums.UserRole;
+import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.dto.AccessRequestApprovalResponse;
 import com.example.distrobackend.dto.AccessRequestCreateRequest;
 import com.example.distrobackend.dto.AccessRequestResponse;
@@ -75,6 +77,8 @@ class AccessRequestServiceTest {
         when(userRepository.existsByPhoneNumber(any())).thenReturn(false);
         when(accessRequestRepository.existsByPersonalEmailAndStatus(any(), any())).thenReturn(false);
         when(accessRequestRepository.existsByPhoneNumberAndStatusIn(any(), any())).thenReturn(false);
+        when(organizationRepository.findByEmailIgnoreCase(any())).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(any())).thenReturn("hash");
         when(userRepository.findByRole(UserRole.SUPER_ADMIN)).thenReturn(List.of(firstAdmin, secondAdmin));
         when(accessRequestRepository.save(any(AccessRequest.class))).thenAnswer(invocation -> {
             AccessRequest request = invocation.getArgument(0);
@@ -91,10 +95,17 @@ class AccessRequestServiceTest {
                 any(User.class), any(), any(), any(), any(), any(), any());
         ArgumentCaptor<OnboardingEmailRequested> emails =
                 ArgumentCaptor.forClass(OnboardingEmailRequested.class);
-        verify(eventPublisher, org.mockito.Mockito.times(2)).publishEvent(emails.capture());
+        verify(eventPublisher, org.mockito.Mockito.times(3)).publishEvent(emails.capture());
         assertThat(emails.getAllValues())
                 .extracting(OnboardingEmailRequested::recipient)
-                .containsExactlyInAnyOrder("first-admin@example.test", "second-admin@example.test");
+                .contains("first-admin@example.test", "second-admin@example.test", "amina@example.test");
+        assertThat(emails.getAllValues())
+                .filteredOn(email -> email.recipient().equals("amina@example.test"))
+                .singleElement()
+                .extracting(OnboardingEmailRequested::body)
+                .asString()
+                .doesNotContain("token=")
+                .contains("cannot upload products or sell");
     }
 
     @Test
@@ -103,6 +114,8 @@ class AccessRequestServiceTest {
         when(userRepository.existsByPhoneNumber(any())).thenReturn(false);
         when(accessRequestRepository.existsByPersonalEmailAndStatus(any(), any())).thenReturn(false);
         when(accessRequestRepository.existsByPhoneNumberAndStatusIn(any(), any())).thenReturn(false);
+        when(organizationRepository.findByEmailIgnoreCase(any())).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(any())).thenReturn("hash");
         when(userRepository.findByRole(UserRole.SUPER_ADMIN)).thenReturn(List.of());
         when(accessRequestRepository.save(any(AccessRequest.class))).thenAnswer(invocation -> {
             AccessRequest request = invocation.getArgument(0);
@@ -117,7 +130,10 @@ class AccessRequestServiceTest {
         assertThat(response.status()).isEqualTo(AccessRequestStatus.PENDING);
         verify(accessRequestRepository).save(any(AccessRequest.class));
         verify(notificationService, never()).create(any(), any(), any(), any(), any(), any(), any());
-        verify(eventPublisher, never()).publishEvent(any());
+        ArgumentCaptor<OnboardingEmailRequested> applicantEmail =
+                ArgumentCaptor.forClass(OnboardingEmailRequested.class);
+        verify(eventPublisher).publishEvent(applicantEmail.capture());
+        assertThat(applicantEmail.getValue().recipient()).isEqualTo("brian@example.test");
     }
 
     @Test
@@ -128,7 +144,7 @@ class AccessRequestServiceTest {
         Organization organization = new Organization();
         organization.setId(UUID.randomUUID());
         when(accessRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(request));
-        when(userRepository.existsByEmail(request.getPersonalEmail())).thenReturn(false);
+        when(userRepository.findByEmail(request.getPersonalEmail())).thenReturn(Optional.empty());
         when(userRepository.existsByPhoneNumber(request.getPhoneNumber())).thenReturn(false);
         when(organizationRepository.findByEmailIgnoreCase(request.getOrganizationEmail()))
                 .thenReturn(Optional.empty());
@@ -147,6 +163,39 @@ class AccessRequestServiceTest {
         verify(eventPublisher).publishEvent(email.capture());
         assertThat(email.getValue().body())
                 .contains("https://app.example.test/auth/activate?email=amina%40example.test&token=");
+    }
+
+    @Test
+    void approvalActivatesAWaitingOrganizationWithoutAnActivationLink() {
+        UUID requestId = UUID.randomUUID();
+        UUID reviewerId = UUID.randomUUID();
+        AccessRequest request = pendingRequest(requestId);
+        Organization organization = new Organization();
+        organization.setId(UUID.randomUUID());
+        organization.setName("Example Manufacturer");
+        organization.setStatus(OrganizationStatus.INACTIVE);
+        User account = new User();
+        account.setEmail(request.getPersonalEmail());
+        account.setStatus(UserStatus.ACTIVE);
+        account.setOrganization(organization);
+        when(accessRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(request));
+        when(userRepository.findByEmail(request.getPersonalEmail())).thenReturn(Optional.of(account));
+        when(userRepository.getReferenceById(reviewerId)).thenReturn(superAdmin("owner@example.test"));
+        when(accessRequestRepository.save(any(AccessRequest.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        AccessRequestApprovalResponse response = accessRequestService.approve(
+                requestId, principal(reviewerId));
+
+        assertThat(organization.getStatus()).isEqualTo(OrganizationStatus.ACTIVE);
+        assertThat(response.request().status()).isEqualTo(AccessRequestStatus.APPROVED);
+        assertThat(response.activationLink()).isNull();
+        ArgumentCaptor<OnboardingEmailRequested> email =
+                ArgumentCaptor.forClass(OnboardingEmailRequested.class);
+        verify(eventPublisher).publishEvent(email.capture());
+        assertThat(email.getValue().body())
+                .contains("https://app.example.test/auth/login")
+                .doesNotContain("token=");
     }
 
     @Test
@@ -225,7 +274,9 @@ class AccessRequestServiceTest {
                 personalEmail,
                 organizationEmail,
                 type == Organizationtype.MANUFACTURER ? "+254712345678" : "+254712345679",
-                true);
+                true,
+                "Password1",
+                "Password1");
     }
 
     private MockMultipartFile validPdf(String filename) {

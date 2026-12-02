@@ -6,7 +6,9 @@ import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.AccessRequestStatus;
 import com.example.distrobackend.Domain.enums.NotificationPriority;
 import com.example.distrobackend.Domain.enums.NotificationType;
+import com.example.distrobackend.Domain.enums.OrganizationStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
+import com.example.distrobackend.Domain.enums.UserStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.Exception.OnboardingExpiredException;
@@ -88,8 +90,36 @@ public class AccessRequestService {
             throw new ApiException(ErrorCode.CONFLICT,
                     "An access request for this phone number is already awaiting review or activation");
         }
+        if (!request.password().equals(request.confirmPassword())) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Password and confirmation do not match");
+        }
+        String organizationEmail = normalizeEmail(request.organizationEmail());
+        organizationRepository.findByEmailIgnoreCase(organizationEmail)
+                .ifPresent(existing -> {
+                    throw new ApiException(ErrorCode.CONFLICT,
+                            "An organization with this email already exists");
+                });
 
         accessRequestSubmissionLimiter.acquire();
+
+        Organization organization = new Organization();
+        organization.setName(request.organizationName().trim());
+        organization.setEmail(organizationEmail);
+        organization.setType(request.organizationType());
+        organization.setStatus(OrganizationStatus.INACTIVE);
+        organizationRepository.save(organization);
+
+        User account = new User();
+        account.setFullName(request.fullName().trim());
+        account.setEmail(email);
+        account.setPhoneNumber(phone);
+        account.setPasswordHash(passwordEncoder.encode(request.password()));
+        account.setRole(request.organizationType() == com.example.distrobackend.Domain.enums.Organizationtype.MANUFACTURER
+                ? UserRole.MANUFACTURER_ADMIN : UserRole.DISTRIBUTOR_ADMIN);
+        account.setOrganization(organization);
+        account.setEmailVerified(true);
+        account.setStatus(UserStatus.ACTIVE);
+        userRepository.save(account);
 
         AccessRequest accessRequest = new AccessRequest();
         accessRequest.setFullName(request.fullName().trim());
@@ -103,11 +133,19 @@ public class AccessRequestService {
         accessRequest.setRepresentativeRole(request.representativeRole().trim());
         accessRequest.setAuthorizedRepresentative(request.authorizedRepresentative());
         accessRequest.setOrganizationType(request.organizationType());
+        accessRequest.setOrganization(organization);
         accessRequest.setStatus(AccessRequestStatus.PENDING);
 
         AccessRequest saved = accessRequestRepository.save(accessRequest);
         accessRequestDocumentService.storeRequiredDocuments(
                 saved, incorporationCertificate, taxCertificate);
+        eventPublisher.publishEvent(new OnboardingEmailRequested(
+                email,
+                "MyDistro received your organization registration",
+                "Your registration for " + saved.getOrganizationName()
+                        + " is waiting for a super admin to approve it. "
+                        + "You cannot upload products or sell until that approval. "
+                        + "After approval, sign in at " + buildLink("/auth/login")));
         List<User> superAdmins = userRepository.findByRole(UserRole.SUPER_ADMIN);
         if (superAdmins.isEmpty()) {
             log.warn("Access request {} was persisted without Super Admin notification because "
@@ -164,8 +202,11 @@ public class AccessRequestService {
             throw new ApiException(ErrorCode.ACCESS_REQUEST_STATE_CONFLICT,
                     "Only pending access requests can be approved");
         }
-        if (userRepository.existsByEmail(request.getPersonalEmail())
-                || userRepository.existsByPhoneNumber(request.getPhoneNumber())) {
+        User existingAccount = userRepository.findByEmail(request.getPersonalEmail()).orElse(null);
+        if (existingAccount != null) {
+            return approveExistingAccount(request, reviewer, existingAccount);
+        }
+        if (userRepository.existsByPhoneNumber(request.getPhoneNumber())) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "The applicant already has an account. Reject the request and resolve the duplicate first");
         }
@@ -219,7 +260,39 @@ public class AccessRequestService {
         request.setReviewedAt(OffsetDateTime.now());
         request.setReviewedBy(userRepository.getReferenceById(reviewer.userId()));
         request.setStatus(AccessRequestStatus.REJECTED);
+        userRepository.findByEmail(request.getPersonalEmail()).ifPresent(account -> {
+            Organization organization = account.getOrganization();
+            if (organization != null && organization.getStatus() != OrganizationStatus.ACTIVE) {
+                account.setStatus(UserStatus.DEACTIVATED);
+                userRepository.save(account);
+            }
+        });
         return AccessRequestResponse.from(accessRequestRepository.save(request));
+    }
+
+    private AccessRequestApprovalResponse approveExistingAccount(AccessRequest request,
+                                                                  AuthenticatedUser reviewer,
+                                                                  User account) {
+        Organization organization = account.getOrganization();
+        if (organization == null || organization.getStatus() == OrganizationStatus.ACTIVE
+                || account.getStatus() != UserStatus.ACTIVE) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "The applicant already has an account. Reject the request and resolve the duplicate first");
+        }
+        organization.setStatus(OrganizationStatus.ACTIVE);
+        organizationRepository.save(organization);
+        request.setOrganization(organization);
+        request.setReviewedAt(OffsetDateTime.now());
+        request.setReviewedBy(userRepository.getReferenceById(reviewer.userId()));
+        request.setStatus(AccessRequestStatus.APPROVED);
+        request.setActivatedAt(OffsetDateTime.now());
+        AccessRequest saved = accessRequestRepository.save(request);
+        eventPublisher.publishEvent(new OnboardingEmailRequested(
+                account.getEmail(),
+                "Your MyDistro organization is approved",
+                saved.getOrganizationName() + " is approved. Sign in at " + buildLink("/auth/login")
+                        + ". You can now upload products and sell."));
+        return new AccessRequestApprovalResponse(AccessRequestResponse.from(saved), null);
     }
 
     @Transactional(noRollbackFor = OnboardingExpiredException.class)

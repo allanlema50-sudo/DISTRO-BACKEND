@@ -1,6 +1,7 @@
 package com.example.distrobackend.dto;
 
 import com.example.distrobackend.Domain.enums.Organizationtype;
+import com.example.distrobackend.Util.PasswordRules;
 import jakarta.validation.constraints.*;
 
 public record AccessRequestCreateRequest(
@@ -15,5 +16,7 @@ public record AccessRequestCreateRequest(
         @NotBlank @Email @Size(max = 150) String personalEmail,
         @NotBlank @Email @Size(max = 150) String organizationEmail,
         @NotBlank @Size(max = 20) String phoneNumber,
-        @NotNull @AssertTrue(message = "authorizedRepresentative must be true") Boolean authorizedRepresentative
+        @NotNull @AssertTrue(message = "authorizedRepresentative must be true") Boolean authorizedRepresentative,
+        @NotBlank @Pattern(regexp = PasswordRules.PATTERN, message = PasswordRules.MESSAGE) String password,
+        @NotBlank @Pattern(regexp = PasswordRules.PATTERN, message = PasswordRules.MESSAGE) String confirmPassword
 ) {}

@@ -106,6 +106,18 @@ public class UserService {
         return storeAvatar(driver, file);
     }
 
+    @Transactional
+    public UserResponse uploadAvatarForPlatform(AuthenticatedUser actor, UUID userId, MultipartFile file) {
+        requirePlatformAdmin(actor);
+        User user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "User not found"));
+        if (user.getRole() == UserRole.SUPER_ADMIN) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "A platform administrator changes their own photo from their account");
+        }
+        return storeAvatar(user, file);
+    }
+
     private UserResponse storeAvatar(User user, MultipartFile file) {
         if (file == null || file.isEmpty() || file.getSize() > 5L * 1024 * 1024) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Avatar must be a PNG, JPEG, or WebP image up to 5 MB");

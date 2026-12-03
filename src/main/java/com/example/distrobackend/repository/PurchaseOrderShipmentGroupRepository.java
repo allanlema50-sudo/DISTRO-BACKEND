@@ -25,6 +25,20 @@ public interface PurchaseOrderShipmentGroupRepository extends JpaRepository<Purc
 
     boolean existsByShipments_Id(UUID purchaseOrderShipmentId);
 
+    /**
+     * Trip and warehouse pins for one shipment. Does not fetch the shipment bag
+     * or purchase-order items; fetching both bags fails the purchase-order list.
+     */
+    @Query("select shipmentGroup from PurchaseOrderShipmentGroup shipmentGroup "
+            + "join shipmentGroup.shipments shipment "
+            + "left join fetch shipmentGroup.originWarehouse "
+            + "left join fetch shipmentGroup.destinationWarehouse "
+            + "left join fetch shipmentGroup.trip trip "
+            + "left join fetch trip.rider "
+            + "left join fetch trip.vehicle "
+            + "where shipment.id = :shipmentId")
+    Optional<PurchaseOrderShipmentGroup> findForTracking(@Param("shipmentId") UUID shipmentId);
+
     @Query("select distinct shipmentGroup from PurchaseOrderShipmentGroup shipmentGroup "
             + "join fetch shipmentGroup.manufacturerOrganization "
             + "join fetch shipmentGroup.originWarehouse "

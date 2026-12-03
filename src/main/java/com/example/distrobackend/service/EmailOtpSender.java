@@ -29,7 +29,13 @@ public class EmailOtpSender implements OtpSender {
 
     @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
-        sendMessage(user, purpose, deliveryMessage(purpose, code, ttlMinutes, reference));
+        send(user, purpose, code, ttlMinutes, reference, null);
+    }
+
+    @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                     String instruction) {
+        sendMessage(user, purpose, deliveryMessage(purpose, code, ttlMinutes, reference, instruction));
     }
 
     @Override
@@ -66,12 +72,15 @@ public class EmailOtpSender implements OtpSender {
         }
     }
 
-    private static String deliveryMessage(OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+    private static String deliveryMessage(OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                                           String instruction) {
         String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
         if (purpose == OtpPurpose.DELIVERY_CONFIRMATION) {
+            String how = instruction == null || instruction.isBlank()
+                    ? "Give this code to the driver to complete the delivery."
+                    : instruction.trim();
             return "Your delivery code" + about + " is " + code
-                    + ". It expires in " + ttlMinutes
-                    + " minutes. Give this code to the driver to complete the delivery.";
+                    + ". It expires in " + ttlMinutes + " minutes. " + how;
         }
         return "Your " + purpose.name().toLowerCase().replace('_', ' ')
                 + " code is " + code + ". It expires in " + ttlMinutes + " minutes.";

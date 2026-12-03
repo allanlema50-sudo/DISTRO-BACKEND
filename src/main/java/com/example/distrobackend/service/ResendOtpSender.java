@@ -39,8 +39,14 @@ public class ResendOtpSender implements OtpSender {
 
     @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+        send(user, purpose, code, ttlMinutes, reference, null);
+    }
+
+    @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                     String instruction) {
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
-            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes, reference);
+            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes, reference, instruction);
         }
         else {
             throw new ApiException(ErrorCode.INTERNAL_ERROR,
@@ -48,7 +54,8 @@ public class ResendOtpSender implements OtpSender {
         }
     }
 
-    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                               String instruction) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
@@ -60,7 +67,9 @@ public class ResendOtpSender implements OtpSender {
             body.put("subject", "Your Distro Verification Code");
             String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
             String detail = purpose == OtpPurpose.DELIVERY_CONFIRMATION
+                    ? (instruction == null || instruction.isBlank()
                     ? "Give this code to the driver to complete the delivery."
+                    : instruction.trim())
                     : "This code expires in " + ttlMinutes + " minutes.";
             body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code" + about
                     + " is: <strong>" + code + "</strong></p><p>" + detail + "</p><p>This code expires in "

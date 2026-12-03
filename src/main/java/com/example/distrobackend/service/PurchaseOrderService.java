@@ -39,6 +39,8 @@ import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,6 +53,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class PurchaseOrderService {
+    private static final Logger log = LoggerFactory.getLogger(PurchaseOrderService.class);
 
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final PurchaseOrderSettlementRepository settlementRepository;
@@ -441,7 +444,16 @@ public class PurchaseOrderService {
     }
 
     private PurchaseOrderTracking tracking(PurchaseOrder order) {
-        if (purchaseOrderShipmentRepository == null) return null;
+        try {
+            return readTracking(order);
+        } catch (RuntimeException ex) {
+            log.warn("Purchase order {} stayed visible without route tracking", order.getId(), ex);
+            return null;
+        }
+    }
+
+    private PurchaseOrderTracking readTracking(PurchaseOrder order) {
+        if (purchaseOrderShipmentRepository == null || purchaseOrderShipmentGroupRepository == null) return null;
         var found = purchaseOrderShipmentRepository.findByPurchaseOrderId(order.getId());
         if (found == null || found.isEmpty()) return null;
         var shipment = found.get();
@@ -452,27 +464,25 @@ public class PurchaseOrderService {
         String tripStatus = null;
         String driverName = null;
         String vehicleRegistration = null;
-        var groupId = purchaseOrderShipmentGroupRepository.findIdByShipmentId(shipment.getId()).orElse(null);
-        if (groupId != null) {
-            var group = purchaseOrderShipmentGroupRepository.findWithDetails(groupId).orElse(null);
-            if (group != null) {
-                if (group.getOriginWarehouse() != null) origin = group.getOriginWarehouse();
-                if (group.getDestinationWarehouse() != null) destination = group.getDestinationWarehouse();
-                var trip = group.getTrip();
-                if (trip != null) {
-                    tripId = trip.getId();
-                    tripNumber = trip.getTripNumber();
-                    tripStatus = trip.getStatus() == null ? null : trip.getStatus().name();
-                    if (trip.getRider() != null) driverName = trip.getRider().getFullName();
-                    if (trip.getVehicle() != null) vehicleRegistration = trip.getVehicle().getRegistrationNumber();
-                    if (hasPin(trip.getOriginLat(), trip.getOriginLng())) {
-                        return new PurchaseOrderTracking(shipment.getId(), shipment.getStatus().name(),
-                                tripId, tripNumber, tripStatus, driverName, vehicleRegistration,
-                                trip.getOriginName(), trip.getOriginAddress(), trip.getOriginLat(), trip.getOriginLng(),
-                                placeName(destination), placeAddress(destination),
-                                destination == null ? null : destination.getLatitude(),
-                                destination == null ? null : destination.getLongitude());
-                    }
+        var group = purchaseOrderShipmentGroupRepository.findForTracking(shipment.getId()).orElse(null);
+        if (group != null) {
+            if (group.getOriginWarehouse() != null) origin = group.getOriginWarehouse();
+            if (group.getDestinationWarehouse() != null) destination = group.getDestinationWarehouse();
+            var trip = group.getTrip();
+            if (trip != null) {
+                tripId = trip.getId();
+                tripNumber = trip.getTripNumber();
+                tripStatus = trip.getStatus() == null ? null : trip.getStatus().name();
+                if (trip.getRider() != null) driverName = trip.getRider().getFullName();
+                if (trip.getVehicle() != null) vehicleRegistration = trip.getVehicle().getRegistrationNumber();
+                if (hasPin(trip.getOriginLat(), trip.getOriginLng())) {
+                    return new PurchaseOrderTracking(shipment.getId(),
+                            shipment.getStatus() == null ? null : shipment.getStatus().name(),
+                            tripId, tripNumber, tripStatus, driverName, vehicleRegistration,
+                            trip.getOriginName(), trip.getOriginAddress(), trip.getOriginLat(), trip.getOriginLng(),
+                            placeName(destination), placeAddress(destination),
+                            destination == null ? null : destination.getLatitude(),
+                            destination == null ? null : destination.getLongitude());
                 }
             }
         }

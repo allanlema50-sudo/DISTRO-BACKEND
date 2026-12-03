@@ -229,7 +229,78 @@ class PurchaseOrderShipmentServiceTest {
         assertThat(line.getDistributorOffer()).isSameAs(stockedOffer);
         assertThat(order.getFulfilmentStatus()).isEqualTo("READY_FOR_PICKING");
         assertThat(order.isStockReserved()).isTrue();
+        assertThat(source.getReservedQuantity()).isEqualTo(5);
+        assertThat(source.getAvailableQuantity()).isEqualTo(95);
         verify(shipmentRepository).save(any(PurchaseOrderShipment.class));
+    }
+
+    @Test
+    void confirmedCheckoutReservesManufacturerStockWhenNoDistributorOfferExists() {
+        UUID checkoutId = UUID.randomUUID();
+        UUID buyerId = UUID.randomUUID();
+        UUID supplierId = UUID.randomUUID();
+        UUID poId = UUID.randomUUID();
+        Organization buyer = organization(buyerId, Organizationtype.DISTRIBUTOR);
+        Organization supplier = organization(supplierId, Organizationtype.MANUFACTURER);
+        Warehouse destination = new Warehouse();
+        destination.setId(UUID.randomUUID());
+        destination.setOrganization(buyer);
+        destination.setActive(true);
+        Warehouse origin = new Warehouse();
+        origin.setId(UUID.randomUUID());
+        origin.setOrganization(supplier);
+        origin.setActive(true);
+        StockItem source = new StockItem();
+        source.setId(UUID.randomUUID());
+        source.setOrganization(supplier);
+        source.setWarehouse(origin);
+        source.setActive(true);
+        source.setQuantityOnHand(100);
+        PurchaseOrderItem line = new PurchaseOrderItem();
+        line.setId(UUID.randomUUID());
+        line.setStockItem(source);
+        line.setQuantity(5);
+        PurchaseOrder order = new PurchaseOrder();
+        order.setId(poId);
+        order.setStatus(PurchaseOrderStatus.APPROVED);
+        order.setBuyerOrganization(buyer);
+        order.setSupplierOrganization(supplier);
+        order.setDestinationWarehouse(destination);
+        order.setTotalAmount(new BigDecimal("120.00"));
+        order.setCurrency("KES");
+        order.setCreatedBy(new User());
+        order.addItem(line);
+        Checkout checkout = new Checkout();
+        checkout.setId(checkoutId);
+        order.setCheckout(checkout);
+        CheckoutPayment payment = new CheckoutPayment();
+        payment.setId(UUID.randomUUID());
+        payment.setCheckout(checkout);
+        payment.setStatus(com.example.distrobackend.Domain.enums.CheckoutPaymentStatus.SUCCESS);
+        PaymentAllocation allocation = new PaymentAllocation();
+        allocation.setPayment(payment);
+        allocation.setGrossAmount(new BigDecimal("120.00"));
+        allocation.setCurrency("KES");
+        when(purchaseOrderRepository.findByCheckout_Id(checkoutId)).thenReturn(List.of(order));
+        when(purchaseOrderRepository.findByIdWithItems(poId)).thenReturn(Optional.of(order));
+        when(paymentAllocationRepository.findByPurchaseOrder_Id(poId)).thenReturn(List.of(allocation));
+        when(shipmentRepository.findByPurchaseOrderId(poId)).thenReturn(Optional.empty());
+        when(stockItemRepository.findByIdAndOrganizationIdForUpdate(source.getId(), supplierId))
+                .thenReturn(Optional.of(source));
+        when(stockItemRepository.findOffersForUpdate(buyerId, source.getId(), destination.getId()))
+                .thenReturn(List.of());
+        when(shipmentRepository.save(any(PurchaseOrderShipment.class)))
+                .thenAnswer(call -> call.getArgument(0));
+        when(purchaseOrderRepository.save(any(PurchaseOrder.class))).thenAnswer(call -> call.getArgument(0));
+        when(userRepository.findByOrganization_IdAndRole(any(), any(), any())).thenReturn(Page.empty());
+
+        shipmentService.markCheckoutOrdersReady(payment);
+
+        assertThat(line.getDistributorOffer()).isNull();
+        assertThat(order.isStockReserved()).isTrue();
+        assertThat(source.getReservedQuantity()).isEqualTo(5);
+        assertThat(source.getQuantityOnHand()).isEqualTo(100);
+        assertThat(order.getFulfilmentStatus()).isEqualTo("READY_FOR_PICKING");
     }
 
     @Test

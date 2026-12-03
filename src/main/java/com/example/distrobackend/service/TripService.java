@@ -54,6 +54,9 @@ public class TripService {
     @Autowired(required = false)
     private CustomerOrderReconciliationService customerOrderReconciliationService;
 
+    @Autowired(required = false)
+    private NotificationService notificationService;
+
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
         UUID organizationId = requireOrganization(actor);
@@ -401,7 +404,33 @@ public class TripService {
         String driverName = rider.getFullName() == null ? "Driver" : rider.getFullName();
         auditDelivery(actor, saved, "DRIVER_ASSIGNED",
                 driverName + " assigned to trip " + saved.getTripNumber(), true);
+        if (!sameRider && platformDriver) {
+            notifySuperAdminsOfHire(saved, rider);
+        }
+        if (platformDriver && superAdmin && vehicleId != null && saved.getStatus() == TripStatus.SCHEDULED) {
+            return dispatch(actor, saved.getId());
+        }
         return TripResponse.from(saved, aggregateItems(saved));
+    }
+
+    private void notifySuperAdminsOfHire(Trip trip, User rider) {
+        if (notificationService == null) {
+            return;
+        }
+        String driverName = rider.getFullName() == null || rider.getFullName().isBlank()
+                ? "A MyDistro driver" : rider.getFullName();
+        String organization = trip.getOrganization() == null || trip.getOrganization().getName() == null
+                ? "A distributor" : trip.getOrganization().getName();
+        String message = organization + " hired " + driverName + " for " + trip.getTripNumber()
+                + ". Assign an active vehicle. The trip is dispatched when the vehicle is saved,"
+                + " and the customer and driver then see it.";
+        for (User admin : userRepository.findByRole(UserRole.SUPER_ADMIN)) {
+            if (admin.getStatus() != UserStatus.ACTIVE) {
+                continue;
+            }
+            notificationService.create(admin, "Assign a vehicle to " + driverName, message,
+                    NotificationType.DELIVERY, NotificationPriority.HIGH, trip.getId(), "HIRED_DRIVER_TRIP");
+        }
     }
 
     @Transactional(noRollbackFor = ApiException.class)

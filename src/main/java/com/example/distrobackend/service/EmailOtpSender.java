@@ -28,7 +28,17 @@ public class EmailOtpSender implements OtpSender {
     }
 
     @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+        sendMessage(user, purpose, deliveryMessage(purpose, code, ttlMinutes, reference));
+    }
+
+    @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes) {
+        sendMessage(user, purpose, "Your " + purpose.name().toLowerCase().replace('_', ' ')
+                + " code is " + code + ". It expires in " + ttlMinutes + " minutes.");
+    }
+
+    private void sendMessage(User user, OtpPurpose purpose, String message) {
         String recipient = user.getEmail();
         if (recipient == null || recipient.isBlank()) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR,
@@ -40,9 +50,7 @@ public class EmailOtpSender implements OtpSender {
         }
 
         try {
-            emailProviderClient.send(recipient, "Your Distro verification code",
-                    "Your " + purpose.name().toLowerCase().replace('_', ' ')
-                            + " code is " + code + ". It expires in " + ttlMinutes + " minutes.");
+            emailProviderClient.send(recipient, "Your Distro verification code", message);
             log.info("Email OTP dispatched for purpose={} to domain={}",
                     purpose, recipientDomain(recipient));
         } catch (EmailDeliveryException ex) {
@@ -56,6 +64,17 @@ public class EmailOtpSender implements OtpSender {
             log.error("Email OTP delivery failed: {}", ex.getMessage());
             throw new ApiException(ErrorCode.INTERNAL_ERROR, "Email OTP provider unavailable");
         }
+    }
+
+    private static String deliveryMessage(OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+        String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
+        if (purpose == OtpPurpose.DELIVERY_CONFIRMATION) {
+            return "Your delivery code" + about + " is " + code
+                    + ". It expires in " + ttlMinutes
+                    + " minutes. Give this code to the driver to complete the delivery.";
+        }
+        return "Your " + purpose.name().toLowerCase().replace('_', ' ')
+                + " code is " + code + ". It expires in " + ttlMinutes + " minutes.";
     }
 
     private static String recipientDomain(String email) {

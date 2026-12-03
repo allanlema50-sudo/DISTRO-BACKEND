@@ -2,6 +2,7 @@ package com.example.distrobackend.dto;
 
 import com.example.distrobackend.Domain.entity.PurchaseOrderShipment;
 import com.example.distrobackend.Domain.enums.PurchaseOrderShipmentStatus;
+import com.example.distrobackend.Domain.enums.PurchaseOrderStatus;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -38,7 +39,8 @@ public record PurchaseOrderShipmentResponse(
         String destinationCity,
         Double destinationLatitude,
         Double destinationLongitude,
-        String routePlanningStatus
+        String routePlanningStatus,
+        PurchaseOrderStatus purchaseOrderStatus
 ) {
     public static PurchaseOrderShipmentResponse from(PurchaseOrderShipment shipment) {
         return new PurchaseOrderShipmentResponse(
@@ -77,7 +79,8 @@ public record PurchaseOrderShipmentResponse(
                 shipment.getDestinationWarehouse().getCity(),
                 shipment.getDestinationWarehouse().getLatitude(),
                 shipment.getDestinationWarehouse().getLongitude(),
-                hasRoutePins(shipment) ? "READY" : "LOCATION_DATA_REQUIRED");
+                hasRoutePins(shipment) ? "READY" : "LOCATION_DATA_REQUIRED",
+                shipment.getPurchaseOrder().getStatus());
     }
 
     private static boolean hasRoutePins(PurchaseOrderShipment shipment) {

@@ -1,9 +1,11 @@
 package com.example.distrobackend.controller;
 
+import com.example.distrobackend.dto.ConfirmStopRequest;
 import com.example.distrobackend.dto.PurchaseOrderShipmentResponse;
 import com.example.distrobackend.dto.ReceiveShipmentRequest;
 import com.example.distrobackend.security.AuthenticatedUser;
 import com.example.distrobackend.service.PurchaseOrderShipmentService;
+import com.example.distrobackend.service.TripService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -27,6 +29,7 @@ import java.util.UUID;
 public class PurchaseOrderShipmentController {
 
     private final PurchaseOrderShipmentService shipmentService;
+    private final TripService tripService;
 
     @GetMapping
     public Page<PurchaseOrderShipmentResponse> list(@AuthenticationPrincipal AuthenticatedUser actor,
@@ -45,5 +48,12 @@ public class PurchaseOrderShipmentController {
                                     @PathVariable UUID shipmentId,
                                     @Valid @RequestBody(required = false) ReceiveShipmentRequest request) {
         return shipmentService.receive(actor, shipmentId, request);
+    }
+
+    @PostMapping("/{shipmentId}/delivery-code")
+    public PurchaseOrderShipmentResponse confirmDeliveryCode(@AuthenticationPrincipal AuthenticatedUser actor,
+                                                             @PathVariable UUID shipmentId,
+                                                             @Valid @RequestBody ConfirmStopRequest request) {
+        return tripService.confirmDistributorDeliveryCode(actor, shipmentId, request.otp());
     }
 }

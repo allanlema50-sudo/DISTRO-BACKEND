@@ -34,8 +34,13 @@ public class ResendOtpSender implements OtpSender {
 
     @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes) {
+        send(user, purpose, code, ttlMinutes, null);
+    }
+
+    @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
-            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes);
+            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes, reference);
         }
         else {
             throw new ApiException(ErrorCode.INTERNAL_ERROR,
@@ -43,7 +48,7 @@ public class ResendOtpSender implements OtpSender {
         }
     }
 
-    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes) {
+    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
@@ -53,7 +58,13 @@ public class ResendOtpSender implements OtpSender {
             body.put("from", "Distro <" + fromEmail + ">");
             body.put("to", List.of(email));
             body.put("subject", "Your Distro Verification Code");
-            body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code is: <strong>" + code + "</strong></p><p>This code expires in " + ttlMinutes + " minutes.</p>");
+            String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
+            String detail = purpose == OtpPurpose.DELIVERY_CONFIRMATION
+                    ? "Give this code to the driver to complete the delivery."
+                    : "This code expires in " + ttlMinutes + " minutes.";
+            body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code" + about
+                    + " is: <strong>" + code + "</strong></p><p>" + detail + "</p><p>This code expires in "
+                    + ttlMinutes + " minutes.</p>");
 
             HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
             restTemplate.postForObject("https://api.resend.com/emails", request, String.class);

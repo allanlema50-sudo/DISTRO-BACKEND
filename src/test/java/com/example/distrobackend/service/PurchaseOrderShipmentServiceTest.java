@@ -256,8 +256,6 @@ class PurchaseOrderShipmentServiceTest {
                 .thenReturn(Optional.of(listing));
         when(shipmentRepository.save(any(PurchaseOrderShipment.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
-        when(purchaseOrderRepository.save(any(PurchaseOrder.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
         when(userRepository.findByOrganization_IdAndRole(any(), any(), any()))
                 .thenReturn(org.springframework.data.domain.Page.empty());
 

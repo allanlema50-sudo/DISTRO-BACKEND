@@ -532,9 +532,10 @@ public class PurchaseOrderShipmentService {
         if (shipment.getStatus() == PurchaseOrderShipmentStatus.RECEIVED) {
             return PurchaseOrderShipmentResponse.from(shipment);
         }
-        if (shipment.getStatus() != PurchaseOrderShipmentStatus.DELIVERED) {
+        if (shipment.getStatus() != PurchaseOrderShipmentStatus.IN_TRANSIT
+                && shipment.getStatus() != PurchaseOrderShipmentStatus.DELIVERED) {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
-                    "Only a delivered shipment can be received");
+                    "Record receipt after the manufacturer dispatches the shipment. The delivery code fulfills the order.");
         }
 
         Warehouse warehouse = warehouseRepository.findByIdAndOrganization_IdForUpdate(
@@ -641,11 +642,7 @@ public class PurchaseOrderShipmentService {
         shipment.setReceivedAt(now);
         shipment.setReceiptNote(trimToNull(request == null ? null : request.note()));
         shipment.setLastUpdatedBy(userRepository.getReferenceById(actor.userId()));
-        purchaseOrder.setStatus(PurchaseOrderStatus.FULFILLED);
-        purchaseOrder.setFulfilledAt(now);
         shipmentRepository.save(shipment);
-        purchaseOrderRepository.save(purchaseOrder);
-        updateConsolidationStatus(shipment, PurchaseOrderShipmentStatus.RECEIVED, actor);
         notifyOrganizationAdministrators(purchaseOrder.getSupplierOrganization(),
                 "Shipment received", "The distributor received shipment for purchase order "
                         + purchaseOrder.getPurchaseOrderNumber() + ".",

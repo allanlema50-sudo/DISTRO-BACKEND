@@ -43,6 +43,7 @@ public class CentralizedCheckoutService {
     private final SupplierSettlementRepository supplierSettlementRepository;
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final StockItemRepository stockItemRepository;
+    private final ProductAuthorizationService productAuthorizationService;
     private final WarehouseRepository warehouseRepository;
     private final OrganizationRepository organizationRepository;
     private final UserRepository userRepository;
@@ -109,6 +110,14 @@ public class CentralizedCheckoutService {
         BigDecimal total = BigDecimal.ZERO;
         List<PurchaseOrder> orders = new ArrayList<>();
         for (var supplierOrder : request.supplierOrders()) {
+            for (var item : supplierOrder.items()) {
+                StockItem stockItem = stockItemRepository
+                        .findByIdAndOrganizationId(item.stockItemId(), supplierOrder.supplierOrganizationId())
+                        .orElseThrow(() -> new ApiException(ErrorCode.ACCESS_DENIED,
+                                "This product belongs to another manufacturer"));
+                productAuthorizationService.requireApprovedPurchase(
+                        actor.organizationId(), supplierOrder.supplierOrganizationId(), stockItem);
+            }
             List<PurchaseOrderItemRequest> lines = supplierOrder.items().stream()
                     .map(item -> new PurchaseOrderItemRequest(item.stockItemId(), item.quantity(), item.distributorOfferId())).toList();
             PurchaseOrderResponse poResponse = purchaseOrderService.create(actor,

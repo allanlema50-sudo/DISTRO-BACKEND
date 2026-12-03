@@ -21,7 +21,11 @@ public record TripResponse(
         String scheduledStartLabel,
         Integer totalDistanceKm,
         String routeGeometry,
-        Integer estimatedDurationSeconds
+        Integer estimatedDurationSeconds,
+        String driverOperationalStatus,
+        String vehicleStatus,
+        boolean driverAvailableForAssignment,
+        boolean vehicleAvailableForAssignment
 ) {
     public static TripResponse from(Trip trip, List<TripItemResponse> items) {
         return com.example.distrobackend.mapper.TripMapper.toResponse(trip, items);

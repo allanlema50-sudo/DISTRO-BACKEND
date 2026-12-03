@@ -130,6 +130,13 @@ public class OrderController {
         return paymentAdministrationService.getForOrder(me, orderId);
     }
 
+    @PostMapping("/{orderId}/warehouse/pick-all")
+    public OrderResponse pickAllLines(
+            @AuthenticationPrincipal AuthenticatedUser me,
+            @PathVariable UUID orderId) {
+        return orderService.pickAllLines(me, orderId);
+    }
+
     @PostMapping("/{orderId}/warehouse/pick")
     public OrderResponse pickOrderItem(
             @AuthenticationPrincipal AuthenticatedUser me,

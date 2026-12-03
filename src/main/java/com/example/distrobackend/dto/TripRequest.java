@@ -25,7 +25,8 @@ public record TripRequest(
             String etaLabel,
             @Min(0)
             Integer distanceFromPreviousKm,
-            UUID orderId, // for DELIVERY
+            UUID orderId, // customer order, or one purchase order for an older manufacturer client
+            List<UUID> purchaseOrderIds, // manufacturer purchase orders on this stop
             UUID stockItemId, // for RESTOCK
             @Min(1) Integer restockQuantity,
             @Size(max = 150)

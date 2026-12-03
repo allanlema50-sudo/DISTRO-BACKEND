@@ -33,7 +33,6 @@ import com.example.distrobackend.repository.PurchaseOrderShipmentRepository;
 import com.example.distrobackend.repository.StockItemRepository;
 import com.example.distrobackend.repository.StockMovementRepository;
 import com.example.distrobackend.repository.UserRepository;
-import com.example.distrobackend.repository.DistributorProductAuthorizationRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -61,7 +60,6 @@ public class PurchaseOrderService {
     private final UserRepository userRepository;
     private final NotificationService notificationService;
     private final ProductAuthorizationService productAuthorizationService;
-    private final DistributorProductAuthorizationRepository authorizationRepository;
     private final PurchaseOrderSettlementPaymentRepository settlementPaymentRepository;
 
     @Transactional
@@ -104,14 +102,8 @@ public class PurchaseOrderService {
                     || stockItem.getPublicationStatus() != ProductPublicationStatus.PUBLISHED) {
                 throw new ApiException(ErrorCode.BAD_REQUEST, "Supplier stock item is inactive: " + stockItem.getSku());
             }
-            if (!productAuthorizationService.isApproved(stockItem.getId(), buyer.getId())) {
-                throw new ApiException(ErrorCode.ACCESS_DENIED,
-                        "The distributor is not authorized to purchase this manufacturer product");
-            }
-
-            var authorization = authorizationRepository
-                    .findByProduct_IdAndDistributorOrganization_Id(stockItem.getId(), buyer.getId())
-                    .orElseThrow(() -> new ApiException(ErrorCode.ACCESS_DENIED));
+            var authorization = productAuthorizationService.requireApprovedPurchase(
+                    buyer.getId(), supplier.getId(), stockItem);
             if (authorization.getMinimumOrderQuantity() != null
                     && requestItem.quantity() < authorization.getMinimumOrderQuantity()) {
                 throw new ApiException(ErrorCode.BAD_REQUEST,

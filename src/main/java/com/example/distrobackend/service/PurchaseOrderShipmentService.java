@@ -762,13 +762,20 @@ public class PurchaseOrderShipmentService {
                 buyer.getId(), item.getStockItem().getId(), warehouse.getId()).stream()
                 .filter(StockItem::isActive)
                 .toList();
-        if (offers.size() != 1) {
-            throw new ApiException(ErrorCode.CONFLICT,
-                    offers.isEmpty()
-                            ? "No distributor offer exists for a shipment item"
-                            : "Multiple distributor offers match a shipment item; select an offer when creating the purchase order");
+        if (offers.isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT, "No distributor offer exists for a shipment item");
         }
-        return offers.get(0);
+        // A paid checkout has already chosen the manufacturer product. Extra
+        // catalogue rows for that same product and warehouse must not leave
+        // the manufacturer order unpaid-looking and unpickable.
+        StockItem selected = offers.get(0);
+        for (StockItem offer : offers) {
+            int stockComparison = Integer.compare(offer.getQuantityOnHand(), selected.getQuantityOnHand());
+            boolean older = stockComparison == 0 && offer.getId() != null && selected.getId() != null
+                    && offer.getId().compareTo(selected.getId()) < 0;
+            if (stockComparison > 0 || older) selected = offer;
+        }
+        return selected;
     }
 
     private PurchaseOrder lockedPurchaseOrder(UUID purchaseOrderId) {

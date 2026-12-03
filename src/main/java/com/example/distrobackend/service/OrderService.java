@@ -668,7 +668,9 @@ public class OrderService {
             throw new ApiException(ErrorCode.BAD_REQUEST,
                     "Picked quantity must be between the already picked and requested quantities");
         }
-        if (request.pickedQuantity() == line.getPickedQuantity()) return mapToResponse(order);
+        if (request.pickedQuantity() == line.getPickedQuantity()) {
+            return mapToResponse(markReadyWhenFullyPicked(order));
+        }
         OrderStatus previous = order.getStatus();
         line.setPickedQuantity(request.pickedQuantity());
         boolean complete = order.getOrderItems().stream()
@@ -681,6 +683,40 @@ public class OrderService {
     }
 
     @Transactional
+    public OrderResponse pickAllLines(AuthenticatedUser actor, UUID orderId) {
+        Order order = findWarehouseOrderForUpdate(actor, orderId);
+        rejectIfPaymentReversed(orderId);
+        if (order.getStatus() == OrderStatus.READY_TO_PACK
+                || order.getStatus() == OrderStatus.AWAITING_DISPATCH
+                || order.getStatus() == OrderStatus.IN_TRANSIT) {
+            return mapToResponse(order);
+        }
+        if (order.getStatus() != OrderStatus.CONFIRMED && order.getStatus() != OrderStatus.PROCESSING) {
+            throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
+                    "Only paid orders awaiting picking can be picked");
+        }
+        if (order.getOrderItems() == null || order.getOrderItems().isEmpty()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Order has no items");
+        }
+        OrderStatus previous = order.getStatus();
+        order.getOrderItems().forEach(line -> line.setPickedQuantity(line.getQuantity()));
+        order.setStatus(OrderStatus.READY_TO_PACK);
+        recordWarehouseHistory(order, actor, previous, order.getStatus(), "All lines picked for dispatch");
+        return mapToResponse(orderRepository.save(order));
+    }
+
+    private Order markReadyWhenFullyPicked(Order order) {
+        if ((order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.PROCESSING)
+                && order.getOrderItems() != null
+                && !order.getOrderItems().isEmpty()
+                && order.getOrderItems().stream().allMatch(item -> item.getPickedQuantity() == item.getQuantity())) {
+            order.setStatus(OrderStatus.READY_TO_PACK);
+            return orderRepository.save(order);
+        }
+        return order;
+    }
+
+    @Transactional
     public OrderResponse packOrder(AuthenticatedUser actor, UUID orderId, PackOrderRequest request) {
         if (request.packageCount() <= 0) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Package count must be a positive integer");
@@ -689,8 +725,11 @@ public class OrderService {
         rejectIfPaymentReversed(orderId);
         if (order.getStatus() == OrderStatus.AWAITING_DISPATCH
                 && order.getPackageCount() == request.packageCount()) return mapToResponse(order);
-        if (order.getStatus() != OrderStatus.READY_TO_PACK
-                || order.getOrderItems().stream().anyMatch(item -> item.getPickedQuantity() != item.getQuantity())) {
+        boolean fullyPicked = order.getOrderItems() != null && !order.getOrderItems().isEmpty()
+                && order.getOrderItems().stream().allMatch(item -> item.getPickedQuantity() == item.getQuantity());
+        if (!fullyPicked
+                || (order.getStatus() != OrderStatus.READY_TO_PACK
+                && order.getStatus() != OrderStatus.PROCESSING)) {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
                     "All order quantities must be picked before packing");
         }

@@ -392,6 +392,12 @@ public class PurchaseOrderService {
                 : purchaseOrder.getCheckout().getPayment();
         BigDecimal paidSoFar = settlementRepository.sumAmountPaid(purchaseOrder.getId());
         BigDecimal amountPaid = paidSoFar == null ? BigDecimal.ZERO : paidSoFar;
+        if (checkoutPayment != null
+                && checkoutPayment.getStatus() == com.example.distrobackend.Domain.enums.CheckoutPaymentStatus.SUCCESS
+                && checkoutPayment.getAmount() != null
+                && checkoutPayment.getAmount().compareTo(amountPaid) > 0) {
+            amountPaid = checkoutPayment.getAmount().min(purchaseOrder.getTotalAmount());
+        }
         PurchaseOrderTracking tracking = tracking(purchaseOrder);
         return new PurchaseOrderResponse(
                 purchaseOrder.getId(), purchaseOrder.getPurchaseOrderNumber(),

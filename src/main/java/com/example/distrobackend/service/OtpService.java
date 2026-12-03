@@ -154,6 +154,11 @@ public class OtpService {
 
     @Transactional(noRollbackFor = ApiException.class)
     public DeliveryOtpResponse issueDelivery(User recipient, TripStop stop) {
+        return issueDelivery(recipient, stop, null);
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public DeliveryOtpResponse issueDelivery(User recipient, TripStop stop, String reference) {
         OffsetDateTime now = OffsetDateTime.now();
         long minutes = deliveryTtlMinutes > 0 ? deliveryTtlMinutes : ttlMinutes;
         RememberedDeliveryCode remembered = deliveryCodes.get(stop.getId());
@@ -185,7 +190,7 @@ public class OtpService {
         otp.setExpiresAt(now.plusMinutes(minutes));
         repository.save(otp);
         try {
-            otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, minutes);
+            otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, minutes, reference);
         } catch (ApiException ex) {
             if (!demoCustomerFulfillment) {
                 TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();

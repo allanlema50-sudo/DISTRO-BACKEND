@@ -572,20 +572,7 @@ public class TripService {
             throw new ApiException(ErrorCode.BAD_REQUEST, "This stop has no delivery to confirm");
         }
 
-        stop.setStatus(StopStatus.COMPLETED);
-        trip.getStops().stream()
-                .filter(s -> s.getStatus() == StopStatus.PENDING
-                        && s.getSequence() == stop.getSequence() + 1)
-                .findFirst()
-                .ifPresent(next -> next.setStatus(StopStatus.IN_PROGRESS));
-
-        if (trip.getStops().stream().allMatch(s -> s.getStatus() == StopStatus.COMPLETED)) {
-            trip.setStatus(TripStatus.COMPLETED);
-            releaseFleet(trip);
-        } else {
-            trip.setStatus(TripStatus.ONGOING);
-        }
-        return TripResponse.from(tripRepository.save(trip), aggregateItems(trip));
+        return TripResponse.from(completeConfirmedStop(trip, stop), aggregateItems(trip));
     }
 
     @Transactional
@@ -831,7 +818,7 @@ public class TripService {
                     }
                     orderService.dispatchFromTrip(actor, stop.getOrder().getId());
                     shipmentService.updateOrderDispatched(stop.getOrder().getId(), trip.getId(), actor);
-                    otpService.issueDelivery(stop.getOrder().getCustomer(), stop);
+                    otpService.issueDelivery(stop.getOrder().getCustomer(), stop, stop.getOrder().getOrderNumber());
                     continue;
                 }
                 if (!hasFreightShipments) {
@@ -1308,6 +1295,22 @@ public class TripService {
                 && !(latitude == 0d && longitude == 0d);
     }
 
+    private Trip completeConfirmedStop(Trip trip, TripStop stop) {
+        stop.setStatus(StopStatus.COMPLETED);
+        trip.getStops().stream()
+                .filter(candidate -> candidate.getStatus() == StopStatus.PENDING
+                        && candidate.getSequence() == stop.getSequence() + 1)
+                .findFirst()
+                .ifPresent(next -> next.setStatus(StopStatus.IN_PROGRESS));
+        if (trip.getStops().stream().allMatch(candidate -> candidate.getStatus() == StopStatus.COMPLETED)) {
+            trip.setStatus(TripStatus.COMPLETED);
+            releaseFleet(trip);
+        } else {
+            trip.setStatus(TripStatus.ONGOING);
+        }
+        return tripRepository.save(trip);
+    }
+
     private void occupyFleet(Trip trip) {
         if (trip.getRider() != null) {
             riderProfileRepository.findById(trip.getRider().getId()).ifPresent(profile -> {
@@ -1408,7 +1411,54 @@ public class TripService {
             throw new ApiException(ErrorCode.CONFLICT,
                     "The distributor has no active account to receive the delivery code");
         }
-        otpService.issueDelivery(recipient, stop);
+        String reference = group.getShipments().stream()
+                .map(PurchaseOrderShipment::getPurchaseOrder)
+                .filter(java.util.Objects::nonNull)
+                .map(PurchaseOrder::getPurchaseOrderNumber)
+                .filter(value -> value != null && !value.isBlank())
+                .distinct()
+                .collect(java.util.stream.Collectors.joining(", "));
+        otpService.issueDelivery(recipient, stop, reference.isBlank() ? null : reference);
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public PurchaseOrderShipmentResponse confirmDistributorDeliveryCode(AuthenticatedUser actor, UUID shipmentId,
+                                                                        String otp) {
+        if (actor == null || actor.organizationId() == null
+                || (actor.role() != UserRole.DISTRIBUTOR_ADMIN && actor.role() != UserRole.DISTRIBUTOR_STAFF)) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "Only the receiving distributor can enter the delivery code");
+        }
+        PurchaseOrderShipment shipment = purchaseOrderShipmentRepository.findByIdWithDetailsForUpdate(shipmentId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Shipment not found"));
+        PurchaseOrder purchaseOrder = shipment.getPurchaseOrder();
+        if (purchaseOrder == null || purchaseOrder.getBuyerOrganization() == null
+                || !actor.organizationId().equals(purchaseOrder.getBuyerOrganization().getId())) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "This shipment belongs to another distributor");
+        }
+        if (purchaseOrder.getStatus() == PurchaseOrderStatus.FULFILLED) {
+            throw new ApiException(ErrorCode.CONFLICT, "This purchase order is already fulfilled");
+        }
+        UUID groupId = purchaseOrderShipmentGroupRepository.findIdByShipmentId(shipmentId)
+                .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT,
+                        "Dispatch this shipment on a trip before entering the delivery code"));
+        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository.findWithDetails(groupId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Shipment group not found"));
+        if (group.getTrip() == null) {
+            throw new ApiException(ErrorCode.CONFLICT, "Dispatch this shipment on a trip before entering the delivery code");
+        }
+        Trip trip = tripRepository.findById(group.getTrip().getId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Trip not found"));
+        TripStop stop = trip.getStops().stream()
+                .filter(candidate -> candidate.getPurchaseOrderShipmentGroup() != null
+                        && groupId.equals(candidate.getPurchaseOrderShipmentGroup().getId()))
+                .findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT, "This shipment is not a stop on the trip"));
+        if (stop.getStatus() != StopStatus.IN_PROGRESS) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Only the active stop can be completed with the delivery code");
+        }
+        confirmManufacturerDelivery(actor, stop, otp);
+        completeConfirmedStop(trip, stop);
+        return PurchaseOrderShipmentResponse.from(shipment);
     }
 
     private void confirmManufacturerDelivery(AuthenticatedUser actor, TripStop stop, String otp) {
@@ -1421,15 +1471,16 @@ public class TripService {
         otpService.verifyDelivery(stop, otp);
         java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
         for (PurchaseOrderShipment shipment : group.getShipments()) {
-            if (shipment.getStatus() == PurchaseOrderShipmentStatus.RECEIVED
-                    || shipment.getStatus() == PurchaseOrderShipmentStatus.DELIVERED) {
+            if (shipment.getStatus() == PurchaseOrderShipmentStatus.CANCELLED) {
                 continue;
             }
-            if (shipment.getStatus() != PurchaseOrderShipmentStatus.IN_TRANSIT) {
+            if (shipment.getStatus() == PurchaseOrderShipmentStatus.IN_TRANSIT) {
+                shipment.setStatus(PurchaseOrderShipmentStatus.DELIVERED);
+                shipment.setDeliveredAt(now);
+            } else if (shipment.getStatus() != PurchaseOrderShipmentStatus.RECEIVED
+                    && shipment.getStatus() != PurchaseOrderShipmentStatus.DELIVERED) {
                 throw new ApiException(ErrorCode.CONFLICT, "Dispatch this shipment before it can be fulfilled");
             }
-            shipment.setStatus(PurchaseOrderShipmentStatus.DELIVERED);
-            shipment.setDeliveredAt(now);
             PurchaseOrder purchaseOrder = shipment.getPurchaseOrder();
             if (purchaseOrder != null && purchaseOrder.getStatus() != PurchaseOrderStatus.FULFILLED) {
                 purchaseOrder.setStatus(PurchaseOrderStatus.FULFILLED);

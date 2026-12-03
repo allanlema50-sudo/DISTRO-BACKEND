@@ -153,8 +153,8 @@ public class PurchaseOrderShipmentService {
                     item.setDistributorOffer(resolveOffer(item, order.getBuyerOrganization(), warehouse));
                 }
             } catch (ApiException ex) {
-                setFulfilmentException(order, "DISTRIBUTOR_OFFER_EXCEPTION");
-                continue;
+                // The manufacturer stock hold does not depend on which distributor
+                // catalogue row will receive the goods. Receipt can resolve that later.
             }
             if (!reserveStock(order)) {
                 setFulfilmentException(order, "INVENTORY_EXCEPTION");

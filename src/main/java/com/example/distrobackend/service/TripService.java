@@ -46,6 +46,7 @@ public class TripService {
     private final EmailProviderClient emailProviderClient;
     private final ShipmentService shipmentService;
     private final PurchaseOrderShipmentGroupRepository purchaseOrderShipmentGroupRepository;
+    private final PurchaseOrderShipmentRepository purchaseOrderShipmentRepository;
     private final PurchaseOrderShipmentService purchaseOrderShipmentService;
     private final ActivityAuditService activityAuditService;
     private final RoutePlanningService routePlanningService;
@@ -73,6 +74,9 @@ public class TripService {
         trip.setScheduledStartLabel(request.scheduledStartLabel());
         trip.setTotalDistanceKm(request.totalDistanceKm());
 
+        boolean manufacturerTrip = actor.role() == UserRole.MANUFACTURER_ADMIN
+                || actor.role() == UserRole.MANUFACTURER_STAFF;
+        List<PurchaseOrderShipmentGroup> purchaseOrderGroups = new ArrayList<>();
         for (TripRequest.TripStopRequest stopReq : request.stops()) {
             if (!sequences.add(stopReq.sequence())) {
                 throw new ApiException(ErrorCode.BAD_REQUEST, "Trip stop sequence numbers must be unique");
@@ -92,14 +96,20 @@ public class TripService {
             if (request.tripType() == TripType.DELIVERY) {
                 if (stopReq.orderId() == null || stopReq.stockItemId() != null) {
                     throw new ApiException(ErrorCode.BAD_REQUEST,
-                            "Delivery stops must reference exactly one order");
+                            manufacturerTrip
+                                    ? "Delivery stops must reference exactly one purchase order"
+                                    : "Delivery stops must reference exactly one order");
                 }
-                Order order = orderRepository.findByIdWithOwnership(stopReq.orderId())
-                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Order not found"));
-                if (!organizationId.equals(order.getOrganization().getId())) {
-                    throw new ApiException(ErrorCode.ACCESS_DENIED, "Order belongs to another organization");
+                if (manufacturerTrip) {
+                    purchaseOrderGroups.add(attachPurchaseOrder(actor, organizationId, stop, stopReq.orderId()));
+                } else {
+                    Order order = orderRepository.findByIdWithOwnership(stopReq.orderId())
+                            .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Order not found"));
+                    if (!organizationId.equals(order.getOrganization().getId())) {
+                        throw new ApiException(ErrorCode.ACCESS_DENIED, "Order belongs to another organization");
+                    }
+                    stop.setOrder(order);
                 }
-                stop.setOrder(order);
             } else {
                 if (stopReq.stockItemId() == null || stopReq.orderId() != null
                         || stopReq.restockQuantity() == null || stopReq.restockQuantity() < 1) {
@@ -117,6 +127,11 @@ public class TripService {
 
         resolvePinsAndRoute(trip);
         Trip saved = tripRepository.save(trip);
+        for (PurchaseOrderShipmentGroup group : purchaseOrderGroups) {
+            group.setTrip(saved);
+            group.setStatus(ManufacturerShipmentStatus.TRIP_ASSIGNED);
+            purchaseOrderShipmentGroupRepository.save(group);
+        }
         recordStatus(saved, null, TripStatus.SCHEDULED, actor, "Trip created");
         auditDelivery(actor, saved, "TRIP_CREATED", "Trip " + saved.getTripNumber() + " created", true);
         return TripResponse.from(saved, aggregateItems(saved));
@@ -1052,6 +1067,52 @@ public class TripService {
             throw new ApiException(ErrorCode.ACCESS_DENIED, "An organization identity is required");
         }
         return actor.organizationId();
+    }
+
+    private PurchaseOrderShipmentGroup attachPurchaseOrder(AuthenticatedUser actor, UUID organizationId,
+                                                           TripStop stop, UUID purchaseOrderId) {
+        PurchaseOrderShipment shipment = purchaseOrderShipmentRepository
+                .findByPurchaseOrderIdForUpdate(purchaseOrderId)
+                .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT,
+                        "Pack this purchase order before adding it to a trip"));
+        if (shipment.getPurchaseOrder() == null
+                || shipment.getPurchaseOrder().getSupplierOrganization() == null
+                || !organizationId.equals(shipment.getPurchaseOrder().getSupplierOrganization().getId())) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "Purchase order belongs to another organization");
+        }
+        if (shipment.getStatus() != PurchaseOrderShipmentStatus.READY_FOR_DISPATCH) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "Pack this purchase order before adding it to a trip");
+        }
+        if (shipment.getOriginWarehouse() == null || shipment.getDestinationWarehouse() == null) {
+            throw new ApiException(ErrorCode.CONFLICT, "This purchase order has no origin and destination warehouse");
+        }
+        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository
+                .findIdByShipmentId(shipment.getId())
+                .flatMap(purchaseOrderShipmentGroupRepository::findByIdForUpdate)
+                .orElse(null);
+        if (group == null) {
+            group = new PurchaseOrderShipmentGroup();
+            group.setShipmentReference("MFS-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
+            group.setManufacturerOrganization(shipment.getPurchaseOrder().getSupplierOrganization());
+            group.setOriginWarehouse(shipment.getOriginWarehouse());
+            group.setDestinationWarehouse(shipment.getDestinationWarehouse());
+            group.setStatus(ManufacturerShipmentStatus.CREATED);
+            group.setCreatedBy(userRepository.getReferenceById(actor.userId()));
+            group.setShipments(new ArrayList<>(List.of(shipment)));
+            group = purchaseOrderShipmentGroupRepository.save(group);
+        } else if (group.getTrip() != null || group.getStatus() != ManufacturerShipmentStatus.CREATED) {
+            throw new ApiException(ErrorCode.CONFLICT, "This purchase order is already on a trip");
+        }
+        stop.setPurchaseOrderShipmentGroup(group);
+        Warehouse destination = group.getDestinationWarehouse();
+        if (stop.getLocationName() == null || stop.getLocationName().isBlank()) {
+            stop.setLocationName(destination.getName());
+        }
+        if (stop.getLocationAddress() == null || stop.getLocationAddress().isBlank()) {
+            stop.setLocationAddress(destination.getAddress());
+        }
+        return group;
     }
 
     private void resolvePinsAndRoute(Trip trip) {

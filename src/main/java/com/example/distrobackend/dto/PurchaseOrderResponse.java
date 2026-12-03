@@ -40,6 +40,7 @@ public record PurchaseOrderResponse(
         OffsetDateTime dueAt,
         boolean overdue,
         BigDecimal amountPaid,
-        BigDecimal amountOutstanding
+        BigDecimal amountOutstanding,
+        PurchaseOrderTracking tracking
 ) {}
 

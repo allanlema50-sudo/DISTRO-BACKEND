@@ -54,6 +54,9 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     Optional<UUID> findOrderIdByPaymentId(@Param("paymentId") UUID paymentId);
     Optional<Payment> findByIdempotencyKey(String idempotencyKey);
 
+    @Query("select p from Payment p join fetch p.order where p.reconciledNote like concat('CART:%', :orderToken, '%')")
+    List<Payment> findCartPaymentsCovering(@Param("orderToken") String orderToken);
+
     @Query("select p.id from Payment p where p.status = :status order by p.confirmedAt asc")
     List<UUID> findIdsByStatus(@Param("status") PaymentStatus status, Pageable pageable);
 

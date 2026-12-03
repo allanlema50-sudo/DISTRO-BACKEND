@@ -8,6 +8,7 @@ import com.example.distrobackend.dto.*;
 import com.example.distrobackend.dto.DeliveryOtpResponse;
 import com.example.distrobackend.security.AuthenticatedUser;
 import com.example.distrobackend.service.OrderService;
+import com.example.distrobackend.service.PlatformSettingsService;
 import com.example.distrobackend.service.OtpService;
 import com.example.distrobackend.repository.TripStopRepository;
 import com.example.distrobackend.Domain.enums.StopStatus;
@@ -33,6 +34,7 @@ public class OrderController {
     private final OtpService otpService;
     private final TripStopRepository tripStopRepository;
     private final PaymentAdministrationService paymentAdministrationService;
+    private final PlatformSettingsService platformSettingsService;
 
     @GetMapping("/stats")
     public OrderStatsResponse stats(@AuthenticationPrincipal AuthenticatedUser me) {
@@ -99,6 +101,15 @@ public class OrderController {
     //   DISTRIBUTOR_STAFF  → only if order.organizationId == me.organizationId()
     // - everyone else      → 403
     // -----------------------------------------------------------------------
+    @GetMapping("/delivery-fee")
+    public java.util.Map<String, java.math.BigDecimal> deliveryFee(
+            @AuthenticationPrincipal AuthenticatedUser me) {
+        if (me.role() != UserRole.CUSTOMER) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "This endpoint is not available for your role");
+        }
+        return java.util.Map.of("deliveryFee", platformSettingsService.resolveDeliveryFee());
+    }
+
     @GetMapping("/{orderId}")
     public OrderResponse getOrder(
             @AuthenticationPrincipal AuthenticatedUser me,

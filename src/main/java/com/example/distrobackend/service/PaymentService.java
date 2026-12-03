@@ -9,6 +9,7 @@ import com.example.distrobackend.Domain.enums.PaymentMethod;
 import com.example.distrobackend.Domain.enums.PaymentProvider;
 import com.example.distrobackend.Domain.enums.PaymentStatus;
 import com.example.distrobackend.Domain.enums.Organizationtype;
+import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.Domain.enums.PurchaseOrderStatus;
 import com.example.distrobackend.Domain.enums.SettlementMethod;
 import com.example.distrobackend.Domain.enums.SettlementPaymentStatus;
@@ -17,6 +18,7 @@ import com.example.distrobackend.Domain.entity.PurchaseOrderSettlementPayment;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.Util.PhoneNormalizer;
+import com.example.distrobackend.dto.CartPaymentRequest;
 import com.example.distrobackend.dto.PaymentInitiateRequest;
 import com.example.distrobackend.dto.PaymentInitiateResponse;
 import com.example.distrobackend.dto.PaymentStatusResponse;
@@ -47,11 +49,15 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -60,6 +66,9 @@ public class PaymentService {
 
     private static final DateTimeFormatter DARAJA_TIMESTAMP =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneId.of("Africa/Nairobi"));
+    private static final String CART_NOTE_PREFIX = "CART:";
+    private static final long STATUS_QUERY_GAP_MS = 15_000L;
+    private final Map<UUID, Long> lastDarajaStatusQuery = new ConcurrentHashMap<>();
 
     private final PaymentRepository paymentRepository;
     private final PurchaseOrderRepository purchaseOrderRepository;
@@ -291,6 +300,99 @@ public class PaymentService {
         }
     }
 
+    /**
+     * One M-Pesa prompt for every distributor in the cart. The amount is the sum
+     * of those orders, and confirmation credits each distributor its own share.
+     */
+    @Transactional
+    public PaymentInitiateResponse initiateCart(AuthenticatedUser actor, CartPaymentRequest request) {
+        if (actor == null || actor.role() != UserRole.CUSTOMER) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "Only a customer can pay a cart");
+        }
+        if (request == null || request.orderIds() == null || request.orderIds().isEmpty()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Cart payment needs at least one order");
+        }
+        List<UUID> ids = request.orderIds().stream().distinct().toList();
+        List<Order> orders = new ArrayList<>();
+        Set<UUID> organizations = new HashSet<>();
+        for (UUID id : ids) {
+            Order order = orderRepository.findByIdWithOwnershipForUpdate(id)
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Order not found"));
+            requireOrderAccess(actor, order);
+            if (order.getStatus() != OrderStatus.PENDING) {
+                throw new ApiException(ErrorCode.BAD_REQUEST, "Only pending orders can be paid together");
+            }
+            if (order.getOrganization() == null || !organizations.add(order.getOrganization().getId())) {
+                throw new ApiException(ErrorCode.BAD_REQUEST, "Each distributor can appear once in a cart payment");
+            }
+            if (order.getTotalAmount() == null || order.getTotalAmount().signum() <= 0) {
+                throw new ApiException(ErrorCode.BAD_REQUEST, "Invalid order amount");
+            }
+            orders.add(order);
+        }
+        BigDecimal total = orders.stream().map(Order::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        Order anchor = orders.get(0);
+        if (demoCustomerFulfillment) {
+            throw new ApiException(ErrorCode.BAD_REQUEST,
+                    "A cart payment uses the live M-Pesa prompt, not demo payment");
+        }
+        ensureConfigured();
+        int integerAmount;
+        try {
+            integerAmount = total.setScale(0, RoundingMode.UNNECESSARY).intValueExact();
+        } catch (ArithmeticException ex) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "M-Pesa amount must be a whole positive KES amount");
+        }
+        Payment payment = paymentRepository.findByOrderIdForUpdate(anchor.getId()).orElse(null);
+        if (payment != null && (payment.getStatus() == PaymentStatus.CONFIRMED
+                || payment.getStatus() == PaymentStatus.RECONCILED)) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT, "Order is already paid");
+        }
+        if (payment != null && payment.getStatus() == PaymentStatus.PENDING
+                && payment.getProvider() == PaymentProvider.DARAJA
+                && !isBlank(payment.getMpesaCheckoutRequestId())
+                && total.compareTo(payment.getAmount()) == 0) {
+            return response(payment, "Payment request is already pending");
+        }
+        if (payment == null) {
+            payment = new Payment();
+            payment.setOrder(anchor);
+        }
+        payment.setAmount(total);
+        payment.setStatus(PaymentStatus.INITIATING);
+        payment.setProvider(PaymentProvider.DARAJA);
+        payment.setMethod(PaymentMethod.MPESA);
+        payment.setPhoneNumber(PhoneNormalizer.normalize(request.phoneNumber()));
+        payment.setInitiatedAt(OffsetDateTime.now());
+        payment.setFailureReason(null);
+        payment.setMpesaCheckoutRequestId(null);
+        payment.setMpesaMerchantRequestId(null);
+        payment.setReconciledNote(CART_NOTE_PREFIX + ids.stream().map(UUID::toString).collect(Collectors.joining(",")));
+        if (request.idempotencyKey() != null && !request.idempotencyKey().isBlank()) {
+            payment.setIdempotencyKey(request.idempotencyKey().trim());
+        }
+        paymentRepository.saveAndFlush(payment);
+        try {
+            MpesaStkPushResponse mpesaResponse = sendStkPush(anchor, payment.getPhoneNumber(), integerAmount);
+            if (mpesaResponse == null || !"0".equals(mpesaResponse.getResponseCode())
+                    || isBlank(mpesaResponse.getCheckoutRequestId())) {
+                throw new ApiException(ErrorCode.INTERNAL_ERROR, "Daraja returned an incomplete payment response");
+            }
+            payment.setMpesaCheckoutRequestId(mpesaResponse.getCheckoutRequestId());
+            payment.setMpesaMerchantRequestId(mpesaResponse.getMerchantRequestId());
+            payment.setStatus(PaymentStatus.PENDING);
+            paymentRepository.save(payment);
+            return response(payment, mpesaResponse.getCustomerMessage());
+        } catch (ApiException ex) {
+            markInitiationFailed(payment, ex.getMessage());
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Daraja STK push failed for cart anchor {}", anchor.getId(), ex);
+            markInitiationFailed(payment, "Payment provider unavailable");
+            throw new ApiException(ErrorCode.INTERNAL_ERROR, "Payment provider unavailable");
+        }
+    }
+
     @Transactional
     public void processMpesaCallback(String suppliedCallbackSecret, MpesaCallbackRequest callbackRequest) {
         processMpesaCallback(suppliedCallbackSecret, null, null, callbackRequest);
@@ -377,16 +479,17 @@ public class PaymentService {
             payment.setConfirmedAt(OffsetDateTime.now());
             paymentRepository.save(payment);
             auditPayment(payment, true);
-            orderService.confirmPaidOrder(payment.getOrder().getId());
-            captureCustomerPayment(payment.getOrder(), payment);
+            finishCustomerPayment(payment);
         } else {
+            String reason = callback.getResultDesc() == null ? "M-Pesa payment failed" : callback.getResultDesc();
+            List<UUID> covered = cartOrderIds(payment);
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(callback.getResultDesc());
             paymentRepository.save(payment);
             auditPayment(payment, false);
-            orderService.failPaymentAndReleaseOrder(
-                    payment.getOrder().getId(),
-                    callback.getResultDesc() == null ? "M-Pesa payment failed" : callback.getResultDesc());
+            for (UUID coveredOrderId : covered) {
+                orderService.failPaymentAndReleaseOrder(coveredOrderId, reason);
+            }
         }
     }
 
@@ -416,6 +519,20 @@ public class PaymentService {
         }
 
         Payment payment = paymentRepository.findByOrderIdForUpdate(orderId).orElse(null);
+        if (payment == null) {
+            Payment covering = paymentRepository.findCartPaymentsCovering(orderId.toString()).stream()
+                    .findFirst().orElse(null);
+            if (covering != null && (covering.getStatus() == PaymentStatus.PENDING
+                    || covering.getStatus() == PaymentStatus.INITIATING
+                    || covering.getStatus() == PaymentStatus.CONFIRMED
+                    || covering.getStatus() == PaymentStatus.RECONCILED)) {
+                if (covering.getStatus() == PaymentStatus.CONFIRMED
+                        || covering.getStatus() == PaymentStatus.RECONCILED) {
+                    finishCustomerPayment(covering);
+                }
+                return true;
+            }
+        }
         if (payment != null && payment.getProvider() == PaymentProvider.PAYSTACK
                 && (payment.getStatus() == PaymentStatus.INITIATING
                 || payment.getStatus() == PaymentStatus.PENDING)) {
@@ -434,7 +551,6 @@ public class PaymentService {
             payment.setConfirmedAt(reconciledAt);
             payment.setFailureReason(null);
             payment.setReconciledAt(reconciledAt);
-            payment.setReconciledNote("Reconciled by Daraja STK query after callback deadline");
             payment.setCallbackRawPayload(Map.of(
                     "source", "DARAJA_STK_QUERY",
                     "checkoutRequestId", payment.getMpesaCheckoutRequestId(),
@@ -443,17 +559,21 @@ public class PaymentService {
                             ? "" : result.resultDescription()));
             paymentRepository.save(payment);
             auditPayment(payment, true);
-            orderService.confirmPaidOrder(orderId);
-            captureCustomerPayment(order, payment);
+            finishCustomerPayment(payment);
+            payment.setReconciledNote("Reconciled by Daraja STK query after callback deadline");
+            paymentRepository.save(payment);
         } else if (isConfiguredFinalFailureCode(result.resultCode())) {
             String reason = isBlank(result.resultDescription())
                     ? "M-Pesa payment did not complete"
                     : result.resultDescription();
+            List<UUID> covered = cartOrderIds(payment);
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(reason);
             paymentRepository.save(payment);
             auditPayment(payment, false);
-            orderService.failPaymentAndReleaseOrder(orderId, reason);
+            for (UUID coveredOrderId : covered) {
+                orderService.failPaymentAndReleaseOrder(coveredOrderId, reason);
+            }
         } else {
             // A nonzero query result is not automatically a final payment
             // outcome. Keep the payment and reservation pending until a
@@ -515,6 +635,12 @@ public class PaymentService {
                     || isBlank(payment.getMpesaCheckoutRequestId())) {
                 return;
             }
+            long now = System.currentTimeMillis();
+            Long previous = lastDarajaStatusQuery.get(orderId);
+            if (previous != null && now - previous < STATUS_QUERY_GAP_MS) {
+                return;
+            }
+            lastDarajaStatusQuery.put(orderId, now);
             MpesaQueryResult result = queryMpesaPayment(payment.getMpesaCheckoutRequestId());
             if (result.resultCode() != 0) {
                 return;
@@ -524,7 +650,6 @@ public class PaymentService {
             payment.setConfirmedAt(confirmedAt);
             payment.setFailureReason(null);
             payment.setReconciledAt(confirmedAt);
-            payment.setReconciledNote("Confirmed by Daraja STK query from the payment status check");
             payment.setCallbackRawPayload(Map.of(
                     "source", "DARAJA_STK_QUERY",
                     "checkoutRequestId", payment.getMpesaCheckoutRequestId(),
@@ -533,8 +658,9 @@ public class PaymentService {
                             ? "" : result.resultDescription()));
             paymentRepository.save(payment);
             auditPayment(payment, true);
-            orderService.confirmPaidOrder(orderId);
-            captureCustomerPayment(order, payment);
+            finishCustomerPayment(payment);
+            payment.setReconciledNote("Confirmed by Daraja STK query from the payment status check");
+            paymentRepository.save(payment);
         } catch (RuntimeException ex) {
             log.warn("Pending M-Pesa payment for order {} was left unchanged: {}", orderId, ex.getMessage());
         }
@@ -761,10 +887,63 @@ public class PaymentService {
     }
 
     private void verifyCallbackResult(String checkoutRequestId, int expectedResultCode) {
-        MpesaQueryResult result = queryMpesaPayment(checkoutRequestId);
-        if (result.resultCode() != expectedResultCode) {
+        try {
+            MpesaQueryResult result = queryMpesaPayment(checkoutRequestId);
+            if (result.resultCode() == expectedResultCode) {
+                return;
+            }
+            if (expectedResultCode == 0 && !isConfiguredFinalFailureCode(result.resultCode())) {
+                log.warn("Daraja query result {} is not final; accepting the successful M-Pesa callback",
+                        result.resultCode());
+                return;
+            }
             throw new ApiException(ErrorCode.BAD_REQUEST, "M-Pesa callback could not be reconciled");
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            if (expectedResultCode == 0) {
+                log.warn("Daraja query was unavailable; accepting the successful M-Pesa callback");
+                return;
+            }
+            throw ex;
         }
+    }
+
+    private void finishCustomerPayment(Payment payment) {
+        List<UUID> orderIds = cartOrderIds(payment);
+        for (UUID orderId : orderIds) {
+            Order current = orderRepository.findByIdWithOwnershipForUpdate(orderId).orElse(null);
+            if (current != null && current.getStatus() == OrderStatus.PENDING) {
+                orderService.confirmPaidOrder(orderId);
+            }
+        }
+        if (orderIds.size() > 1 && customerOrderReconciliationService != null) {
+            List<Order> orders = new ArrayList<>();
+            for (UUID orderId : orderIds) {
+                orders.add(orderRepository.findByIdWithOwnershipForUpdate(orderId)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Order not found")));
+            }
+            customerOrderReconciliationService.reconcileCart(payment, orders);
+            return;
+        }
+        captureCustomerPayment(payment.getOrder(), payment);
+    }
+
+    private List<UUID> cartOrderIds(Payment payment) {
+        String note = payment.getReconciledNote();
+        if (note == null || !note.startsWith(CART_NOTE_PREFIX)) {
+            return List.of(payment.getOrder().getId());
+        }
+        List<UUID> ids = new ArrayList<>();
+        for (String token : note.substring(CART_NOTE_PREFIX.length()).split(",")) {
+            if (!token.isBlank()) {
+                ids.add(UUID.fromString(token.trim()));
+            }
+        }
+        if (ids.isEmpty()) {
+            ids.add(payment.getOrder().getId());
+        }
+        return ids;
     }
 
     private MpesaQueryResult queryMpesaPayment(String checkoutRequestId) {

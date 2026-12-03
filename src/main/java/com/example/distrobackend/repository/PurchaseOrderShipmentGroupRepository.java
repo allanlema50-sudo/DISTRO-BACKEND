@@ -39,6 +39,19 @@ public interface PurchaseOrderShipmentGroupRepository extends JpaRepository<Purc
             + "where shipment.id = :shipmentId")
     Optional<PurchaseOrderShipmentGroup> findForTracking(@Param("shipmentId") UUID shipmentId);
 
+    /**
+     * Shipments and the accounts that placed them. One collection only, so this
+     * can run during dispatch without the purchase-order item bag.
+     */
+    @Query("select distinct shipmentGroup from PurchaseOrderShipmentGroup shipmentGroup "
+            + "left join fetch shipmentGroup.shipments shipment "
+            + "left join fetch shipment.purchaseOrder purchaseOrder "
+            + "left join fetch purchaseOrder.buyerOrganization "
+            + "left join fetch purchaseOrder.createdBy creator "
+            + "left join fetch creator.organization "
+            + "where shipmentGroup.id = :id")
+    Optional<PurchaseOrderShipmentGroup> findForDeliveryCode(@Param("id") UUID id);
+
     @Query("select distinct shipmentGroup from PurchaseOrderShipmentGroup shipmentGroup "
             + "join fetch shipmentGroup.manufacturerOrganization "
             + "join fetch shipmentGroup.originWarehouse "

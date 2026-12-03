@@ -9,4 +9,9 @@ public interface OtpSender {
     default void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
         send(user, purpose, code, ttlMinutes);
     }
+
+    default void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                      String instruction) {
+        send(user, purpose, code, ttlMinutes, reference);
+    }
 }

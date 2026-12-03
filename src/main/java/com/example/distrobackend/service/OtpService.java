@@ -159,6 +159,11 @@ public class OtpService {
 
     @Transactional(noRollbackFor = ApiException.class)
     public DeliveryOtpResponse issueDelivery(User recipient, TripStop stop, String reference) {
+        return issueDelivery(recipient, stop, reference, null);
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public DeliveryOtpResponse issueDelivery(User recipient, TripStop stop, String reference, String instruction) {
         OffsetDateTime now = OffsetDateTime.now();
         long minutes = deliveryTtlMinutes > 0 ? deliveryTtlMinutes : ttlMinutes;
         RememberedDeliveryCode remembered = deliveryCodes.get(stop.getId());
@@ -179,10 +184,12 @@ public class OtpService {
         OtpVerification otp = new OtpVerification();
         otp.setUser(recipient);
         otp.setDeliveryStop(stop);
-        boolean emailDelivery = "resend".equalsIgnoreCase(otpProvider)
+        boolean emailDelivery = instruction != null
+                || "resend".equalsIgnoreCase(otpProvider)
                 || "mailgun".equalsIgnoreCase(otpProvider)
                 || "brevo".equalsIgnoreCase(otpProvider);
-        otp.setDestination(emailDelivery ? recipient.getEmail() : recipient.getPhoneNumber());
+        otp.setDestination(emailDelivery && recipient.getEmail() != null && !recipient.getEmail().isBlank()
+                ? recipient.getEmail() : recipient.getPhoneNumber());
         otp.setCodeHash(passwordEncoder.encode(code));
         otp.setPurpose(OtpPurpose.DELIVERY_CONFIRMATION);
         otp.setStatus(OtpStatus.PENDING);
@@ -190,7 +197,7 @@ public class OtpService {
         otp.setExpiresAt(now.plusMinutes(minutes));
         repository.save(otp);
         try {
-            otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, minutes, reference);
+            otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, minutes, reference, instruction);
         } catch (ApiException ex) {
             if (!demoCustomerFulfillment) {
                 TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
@@ -200,6 +207,11 @@ public class OtpService {
         }
         deliveryCodes.put(stop.getId(), new RememberedDeliveryCode(code, now.plusMinutes(minutes)));
         return new DeliveryOtpResponse(code, minutes);
+    }
+
+    /** Emails the same delivery code to another sign-in address. Does not issue a second code. */
+    public void sendDeliveryCopy(User recipient, String code, long ttlMinutes, String reference, String instruction) {
+        otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, ttlMinutes, reference, instruction);
     }
 
     /** The code issued for this stop during the current server run, if it has not expired. */

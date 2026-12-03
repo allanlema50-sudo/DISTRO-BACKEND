@@ -808,7 +808,7 @@ public class TripService {
                     group.setDispatchedAt(java.time.OffsetDateTime.now());
                     purchaseOrderShipmentGroupRepository.save(group);
                     PurchaseOrderShipmentGroup detailed = purchaseOrderShipmentGroupRepository
-                            .findWithDetails(group.getId()).orElse(group);
+                            .findForDeliveryCode(group.getId()).orElse(group);
                     issueManufacturerDeliveryCode(stop, detailed);
                     continue;
                 }
@@ -1401,15 +1401,10 @@ public class TripService {
                     "This shipment has no distributor to receive the delivery code");
         }
         UUID buyerId = purchaseOrder.getBuyerOrganization().getId();
-        User recipient = userRepository.findByOrganization_IdAndRole(
-                        buyerId, UserRole.DISTRIBUTOR_ADMIN, PageRequest.of(0, 20)).stream()
-                .filter(user -> user.getStatus() == UserStatus.ACTIVE)
-                .filter(user -> user.getEmail() != null && !user.getEmail().isBlank())
-                .findFirst()
-                .orElse(null);
-        if (recipient == null) {
+        List<User> recipients = distributorSignInRecipients(group, buyerId);
+        if (recipients.isEmpty()) {
             throw new ApiException(ErrorCode.CONFLICT,
-                    "The distributor has no active account to receive the delivery code");
+                    "The distributor has no sign-in email to receive the delivery code");
         }
         String reference = group.getShipments().stream()
                 .map(PurchaseOrderShipment::getPurchaseOrder)
@@ -1418,7 +1413,39 @@ public class TripService {
                 .filter(value -> value != null && !value.isBlank())
                 .distinct()
                 .collect(java.util.stream.Collectors.joining(", "));
-        otpService.issueDelivery(recipient, stop, reference.isBlank() ? null : reference);
+        String orderReference = reference.isBlank() ? null : reference;
+        String instruction = "Enter this code in the distributor workspace, with the account you use to sign in, to complete the trip.";
+        DeliveryOtpResponse issued = otpService.issueDelivery(recipients.get(0), stop, orderReference, instruction);
+        for (int index = 1; index < recipients.size(); index++) {
+            otpService.sendDeliveryCopy(recipients.get(index), issued.code(), issued.expiresInMinutes(),
+                    orderReference, instruction);
+        }
+    }
+
+    /**
+     * The account that placed the order, then any other active distributor admin
+     * in that organization. Both use the website sign-in email.
+     */
+    private List<User> distributorSignInRecipients(PurchaseOrderShipmentGroup group, UUID buyerId) {
+        Map<String, User> byEmail = new LinkedHashMap<>();
+        if (group.getShipments() != null) {
+            for (PurchaseOrderShipment shipment : group.getShipments()) {
+                PurchaseOrder order = shipment.getPurchaseOrder();
+                if (order != null) {
+                    addSignInRecipient(byEmail, order.getCreatedBy(), buyerId);
+                }
+            }
+        }
+        userRepository.findByOrganization_IdAndRole(buyerId, UserRole.DISTRIBUTOR_ADMIN, Pageable.unpaged())
+                .forEach(user -> addSignInRecipient(byEmail, user, buyerId));
+        return new ArrayList<>(byEmail.values());
+    }
+
+    private static void addSignInRecipient(Map<String, User> byEmail, User user, UUID buyerId) {
+        if (user == null || user.getStatus() != UserStatus.ACTIVE) return;
+        if (user.getEmail() == null || user.getEmail().isBlank()) return;
+        if (user.getOrganization() == null || !buyerId.equals(user.getOrganization().getId())) return;
+        byEmail.putIfAbsent(user.getEmail().trim().toLowerCase(Locale.ROOT), user);
     }
 
     @Transactional(noRollbackFor = ApiException.class)

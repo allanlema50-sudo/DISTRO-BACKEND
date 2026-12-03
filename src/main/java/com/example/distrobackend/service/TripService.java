@@ -354,15 +354,33 @@ public class TripService {
             throw new ApiException(ErrorCode.CONFLICT,
                     "Only an approved active driver can be assigned");
         }
-        if (trip.getStatus() != TripStatus.SCHEDULED) {
+        boolean sameRider = trip.getRider() != null && riderId.equals(trip.getRider().getId());
+        boolean platformVehicle = platformDriver && superAdmin && vehicleId != null && sameRider;
+        if (platformVehicle) {
+            if (trip.getStatus() != TripStatus.SCHEDULED
+                    && trip.getStatus() != TripStatus.ONGOING
+                    && trip.getStatus() != TripStatus.DELAYED) {
+                throw new ApiException(ErrorCode.CONFLICT,
+                        "The vehicle can only be assigned before the trip is finished");
+            }
+        } else if (trip.getStatus() != TripStatus.SCHEDULED) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "A driver can only be changed before the trip starts");
         }
-        takeDriverFromUnstartedTrips(actor, riderId, tripId);
+        if (!platformVehicle) {
+            takeDriverFromUnstartedTrips(actor, riderId, tripId);
+        }
         if (vehicleId != null) {
-            Vehicle vehicle = vehicleRepository.findByIdAndOrganizationForUpdate(
+            if (platformDriver && !superAdmin) {
+                throw new ApiException(ErrorCode.CONFLICT,
+                        "A super admin assigns the vehicle for a hired MyDistro driver");
+            }
+            Vehicle vehicle = platformDriver
+                    ? vehicleRepository.findByIdForUpdate(vehicleId)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Vehicle not found"))
+                    : vehicleRepository.findByIdAndOrganizationForUpdate(
                             vehicleId, trip.getOrganization().getId())
-                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Vehicle not found"));
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Vehicle not found"));
             if (vehicle.getStatus() != VehicleStatus.ACTIVE) {
                 throw new ApiException(ErrorCode.CONFLICT, "Only an active vehicle can be assigned");
             }
@@ -372,7 +390,7 @@ public class TripService {
             trip.setVehicle(null);
         }
         trip.setRider(rider);
-        if (platformDriver && customerOrderReconciliationService != null && trip.getStops() != null) {
+        if (!sameRider && platformDriver && customerOrderReconciliationService != null && trip.getStops() != null) {
             for (TripStop stop : trip.getStops()) {
                 if (stop.getOrder() != null) {
                     customerOrderReconciliationService.allocateDelivery(stop.getOrder().getId(), rider);

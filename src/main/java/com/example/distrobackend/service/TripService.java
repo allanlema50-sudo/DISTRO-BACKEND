@@ -13,7 +13,7 @@ import com.example.distrobackend.integration.notification.EmailProviderClient;
 import lombok.extern.slf4j.Slf4j;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;
@@ -55,11 +55,9 @@ public class TripService {
 
     private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
-    @Autowired(required = false)
-    private NotificationService notificationService;
+    private final ObjectProvider<NotificationService> notificationServiceProvider;
 
-    @Autowired(required = false)
-    private TripStopRepository tripStopRepository;
+    private final ObjectProvider<TripStopRepository> tripStopRepositoryProvider;
 
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
@@ -421,6 +419,7 @@ public class TripService {
     }
 
     private void notifySuperAdminsOfHire(Trip trip, User rider) {
+        NotificationService notificationService = optionalNotificationService();
         if (notificationService == null) {
             return;
         }
@@ -1525,6 +1524,7 @@ public class TripService {
      */
     @Transactional
     public void reissueDeliveryCode(UUID stopId) {
+        TripStopRepository tripStopRepository = optionalTripStopRepository();
         if (tripStopRepository == null) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR, "Delivery codes cannot be reissued");
         }
@@ -1571,6 +1571,7 @@ public class TripService {
         }
         group.setStatus(ManufacturerShipmentStatus.DELIVERED);
         purchaseOrderShipmentGroupRepository.save(group);
+        NotificationService notificationService = optionalNotificationService();
         if (notificationService != null && group.getManufacturerOrganization() != null) {
             String number = group.getShipments().stream()
                     .map(PurchaseOrderShipment::getPurchaseOrder)
@@ -1621,6 +1622,14 @@ public class TripService {
         trip.setRouteGeometry(route.geometry());
         trip.setTotalDistanceKm(route.distanceKm());
         trip.setEstimatedDurationSeconds(route.durationSeconds());
+    }
+
+    private NotificationService optionalNotificationService() {
+        return notificationServiceProvider == null ? null : notificationServiceProvider.getIfAvailable();
+    }
+
+    private TripStopRepository optionalTripStopRepository() {
+        return tripStopRepositoryProvider == null ? null : tripStopRepositoryProvider.getIfAvailable();
     }
 
     private static boolean missingPin(Double latitude, Double longitude) {

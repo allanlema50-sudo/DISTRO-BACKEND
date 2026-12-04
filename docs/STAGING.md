@@ -62,7 +62,7 @@ Optional: `MPESA_CHECKOUT_CALLBACK_URL` for marketplace checkout STK if separate
 | Variable | Notes |
 | --- | --- |
 | `PAYSTACK_SECRET_KEY` / related Paystack vars | From your Paystack TEST project |
-| `PAYSTACK_CALLBACK_URL` | Hosted return / webhook as configured in backend |
+| `PAYSTACK_CALLBACK_URL` | Browser return URL, e.g. `https://logiflow-blush-eta.vercel.app/payments/paystack/complete`; not the server webhook |
 
 Do not put Paystack or Daraja secrets in mobile APKs or LogiFlow frontend.
 

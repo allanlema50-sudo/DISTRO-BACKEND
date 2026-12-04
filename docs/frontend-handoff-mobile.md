@@ -140,6 +140,26 @@ part of this integration.
 
 ## Distributor procurement (only if procurement is in the mobile app)
 
+Commission and provider-cost amounts are calculated by the backend. The seller
+bears platform commission (the effective Super Admin rule, or a 3% general
+fallback). LogiFlow bears payment-provider costs. Display only provider-reported
+fees; if none were reported, show “Not reported.” Do not estimate fees, configure
+provider-fee rates in the app, or subtract provider costs from seller payable.
+Use the transaction's stored `providerMode`: `TEST`, `LIVE`, or `DEMO`; never
+infer it from the current app or server environment.
+
+For customer-order proceeds, successful payment does not immediately make the
+goods or delivery share withdrawable. Show `Held — awaiting delivery`, then
+`Under customer inspection` after delivery, and only show an internal payable
+after the inspection window expires with no open issue. Driver assignment only
+sets the delivery-share recipient; it is not a payout. An internal payable is
+not money already deposited into the organization's bank or M-Pesa account.
+When released, an organization-owned share enters the same settlement lifecycle
+as a manufacturer payable. Use the returned stored `providerMode` and never
+interpret `TEST` success as real funds delivered. An ambiguous Daraja B2C result
+is unresolved; do not offer the user a payout retry unless the backend reports a
+conclusive failure.
+
 This is the separate distributor → manufacturer journey. The distributor
 creates and pays a centralized checkout; it is not the customer order payment
 API.
@@ -167,9 +187,12 @@ Manufacturer/distributor admins can add payout destinations via these APIs:
 
 ```text
 GET  /api/v1/finance/beneficiaries/banks?currency=KES
-GET  /api/v1/finance/beneficiaries/mobile-money-providers?currency=KES
+GET  /api/v1/finance/beneficiaries/mobile-money-providers?currency=KES&provider=PAYSTACK
+GET  /api/v1/finance/beneficiaries/mobile-money-providers?currency=KES&provider=DARAJA
 POST /api/v1/finance/beneficiaries/resolve-bank-account
 POST /api/v1/finance/beneficiaries
+PUT  /api/v1/finance/beneficiaries/{beneficiaryId}
+DELETE /api/v1/finance/beneficiaries/{beneficiaryId}
 GET  /api/v1/finance/beneficiaries?page=0&size=20
 GET  /api/v1/organization/ledger-balance?currency=KES
 ```
@@ -182,10 +205,13 @@ Ask the user to confirm the name/details, then submit the beneficiary with
 creation and rejects a changed/mismatched result. Clear the full account number
 from app state after submission; never log or persist it in analytics.
 
-For M-Pesa/mobile-money payout, load the provider code from the backend list,
-ask for recipient name and phone, display them for confirmation, and submit the
-selected code. The returned recipient name is user-entered, not a provider-
-verified registered name. Show only the response's masked account data.
+For payout setup, choose the explicit rail. Paystack mobile money uses the
+Paystack provider list and `provider: "PAYSTACK"`; Daraja M-Pesa uses the
+Safaricom option from `provider=DARAJA` and `provider: "DARAJA"`. Ask for
+recipient name and phone, display both for confirmation, and show only masked
+account data after save. The name is user-entered, not provider-verified. A
+Daraja destination is TEST or LIVE according to its saved response and only
+matches Daraja collections in the same mode.
 `PENDING_REVIEW` means not yet usable; `ACTIVE` means available for a future
 eligible payout, not that money was sent. The ledger balance is an internal
 payable, not a wallet/bank balance. Driver payout linking is not implemented.
@@ -247,3 +273,39 @@ the following on the exact APK/build being demonstrated:
 > not build driver payouts or invent API fields. Add UI tests for pending,
 > unknown, success, failure, retry, TEST labeling, beneficiary name mismatch,
 > masking, and authorization/offline errors.
+
+There is no client preflight endpoint that guarantees a seller is payout-ready.
+Handle the backend's eligibility conflict on publish/offer/checkout as the
+source of truth. Do not ask a customer to provide a seller's bank or mobile
+number, and do not offer a charge retry while payment state is unresolved.
+
+## Required mobile messages and states
+
+- When a seller cannot receive the selected payment rail, stop before starting
+  checkout. Show: **“This seller is not ready to receive payouts for this
+  payment method yet. Choose another method or contact the seller.”** Do not
+  ask the customer to enter the seller's payout details.
+- If an organization admin tries to publish/list without an eligible active
+  destination, show: **“Set up an active payout method before you can sell this
+  item.”** Provide an **Add payout method** action that opens the beneficiary
+  flow. Drafts remain editable without payout details.
+- Beneficiary screens need explicit loading, empty, error, resolving, confirm
+  account name, saving, saved, pending-review, and suspended states. For an
+  empty bank list show **“No banks are available right now. Try again later.”**
+  with retry. Never hard-code bank options.
+- For `409` while editing/removing a destination, show that an unsettled payout
+  uses the destination and must be resolved first. Refresh the settlement before
+  offering another mutation. Do not clear safe form state on this conflict.
+- For `PENDING`, `INITIALIZING`, and `OUTCOME_UNKNOWN`, show **“Payment
+  confirmation is pending. Do not pay again yet.”** Refresh authoritative
+  backend status and disable another charge unless `retryAllowed` is true.
+- A Daraja B2C `OUTCOME_UNKNOWN` payout is not failure: show **“Payout status is
+  being verified. Do not retry yet.”** Hide retry and keep the payout method
+  locked until the server reports a conclusive result.
+- Render `TEST`, `LIVE`, or `DEMO` using the stored response field on each
+  payment/settlement. Keep sandbox success visually explicit; don't show a
+  generic “Paid” state without indicating whether it is a test transaction.
+- Use field errors for validation, a sign-in action for `401`, an access message
+  for `403`, and a retry-after-refresh action for network/5xx errors. A toast
+  confirms completed local actions only; it must not imply that provider money
+  moved just because initiation returned successfully.

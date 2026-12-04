@@ -23,6 +23,59 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntry, UUID> 
     BigDecimal organizationPayableBalance(@Param("organizationId") UUID organizationId,
                                           @Param("currency") String currency);
 
+    @Query(value = """
+            select a.account_type as accountType,
+                   o.type as organizationType,
+                   coalesce(sum(case when e.direction = 'CREDIT' then e.amount else -e.amount end), 0) as balance
+            from ledger_entries e
+            join ledger_accounts a on a.id = e.account_id
+            left join organizations o on o.id = a.organization_id
+            where a.currency = :currency
+              and a.account_type in ('ORGANIZATION_PAYABLE', 'PLATFORM_REVENUE', 'PLATFORM_CLEARING', 'PROVIDER_CLEARING')
+            group by a.account_type, o.type
+            """, nativeQuery = true)
+    List<AccountBalanceRow> balancesByType(@Param("currency") String currency);
+
+    /**
+     * Supplier credit and MyDistro commission on checkout journals for one organization.
+     * Both sums stay on the journal that credited that organization's payable.
+     */
+    @Query(value = """
+            select coalesce(sum(case
+                       when a.account_type = 'ORGANIZATION_PAYABLE' and e.direction = 'CREDIT' then e.amount
+                       when a.account_type = 'ORGANIZATION_PAYABLE' and e.direction = 'DEBIT' then -e.amount
+                       else 0 end), 0) as payable,
+                   coalesce(sum(case
+                       when a.account_type = 'PLATFORM_REVENUE' and e.direction = 'CREDIT' then e.amount
+                       when a.account_type = 'PLATFORM_REVENUE' and e.direction = 'DEBIT' then -e.amount
+                       else 0 end), 0) as commission
+            from ledger_entries e
+            join ledger_accounts a on a.id = e.account_id
+            where e.journal_id in (
+                select pe.journal_id
+                from ledger_entries pe
+                join ledger_accounts pa on pa.id = pe.account_id
+                join ledger_journals j on j.id = pe.journal_id
+                where j.source_type = 'CHECKOUT_ALLOCATION'
+                  and j.event_type = 'PAYMENT_CAPTURED'
+                  and pa.account_type = 'ORGANIZATION_PAYABLE'
+                  and pa.organization_id = :organizationId
+                  and pe.direction = 'CREDIT'
+            )
+            """, nativeQuery = true)
+    CheckoutShareRow checkoutShare(@Param("organizationId") UUID organizationId);
+
+    interface AccountBalanceRow {
+        String getAccountType();
+        String getOrganizationType();
+        BigDecimal getBalance();
+    }
+
+    interface CheckoutShareRow {
+        BigDecimal getPayable();
+        BigDecimal getCommission();
+    }
+
     /** Accrued platform fees per organization, read from the posted journals. */
     @Query(value = """
             select a.organization_id as organizationId,

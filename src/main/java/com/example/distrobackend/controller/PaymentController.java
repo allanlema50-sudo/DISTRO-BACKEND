@@ -1,5 +1,6 @@
 package com.example.distrobackend.controller;
 
+import com.example.distrobackend.dto.CartPaymentRequest;
 import com.example.distrobackend.dto.PaymentInitiateRequest;
 import com.example.distrobackend.dto.PaymentInitiateResponse;
 import com.example.distrobackend.dto.PaymentStatusResponse;
@@ -74,6 +75,14 @@ public class PaymentController {
                     idempotencyKey, request.orderType(), request.provider());
         }
         return ResponseEntity.ok(paymentService.initiatePayment(actor, request));
+    }
+
+    @PostMapping("/initiate-cart")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<PaymentInitiateResponse> initiateCart(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @RequestBody CartPaymentRequest request) {
+        return ResponseEntity.ok(paymentService.initiateCart(actor, request));
     }
 
     /** Public by necessity; Daraja cannot present the platform JWT. */

@@ -62,7 +62,8 @@ class DeliveryOtpServiceTest {
         assertThat(captor.getValue().getDeliveryStop()).isSameAs(stop);
         assertThat(captor.getValue().getCodeHash()).isEqualTo("hashed-code");
         assertThat(captor.getValue().getPurpose()).isEqualTo(OtpPurpose.DELIVERY_CONFIRMATION);
-        verify(otpSender).send(eq(recipient), eq(OtpPurpose.DELIVERY_CONFIRMATION), anyString(), eq(10L));
+        verify(otpSender).send(eq(recipient), eq(OtpPurpose.DELIVERY_CONFIRMATION), anyString(), eq(10L),
+                isNull(), isNull());
     }
 
     @Test
@@ -82,18 +83,18 @@ class DeliveryOtpServiceTest {
     }
 
     @Test
-    void expiredCodeCannotBeUsed() {
+    void deliveryCodeRemainsValidAfterTheLoginWindow() {
         TripStop stop = new TripStop();
         stop.setId(UUID.randomUUID());
         OtpVerification otp = pendingOtp();
-        otp.setExpiresAt(OffsetDateTime.now().minusSeconds(1));
+        otp.setExpiresAt(OffsetDateTime.now().minusMinutes(30));
         when(repository.findFirstByDeliveryStop_IdOrderByCreatedAtDesc(stop.getId()))
                 .thenReturn(Optional.of(otp));
+        when(passwordEncoder.matches("123456", "hashed-code")).thenReturn(true);
 
-        assertThatThrownBy(() -> service.verifyDelivery(stop, "123456"))
-                .isInstanceOf(ApiException.class);
-        assertThat(otp.getStatus()).isEqualTo(OtpStatus.EXPIRED);
-        verifyNoInteractions(passwordEncoder);
+        service.verifyDelivery(stop, "123456");
+
+        assertThat(otp.getStatus()).isEqualTo(OtpStatus.VERIFIED);
     }
 
     @Test

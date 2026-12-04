@@ -8,6 +8,9 @@ import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.dto.LedgerJournalResponse;
+import com.example.distrobackend.dto.PlatformWalletResponse;
+import com.example.distrobackend.repository.LedgerEntryRepository.AccountBalanceRow;
+import com.example.distrobackend.repository.LedgerEntryRepository.CheckoutShareRow;
 import com.example.distrobackend.repository.LedgerAccountRepository;
 import com.example.distrobackend.repository.LedgerEntryRepository;
 import com.example.distrobackend.repository.LedgerJournalRepository;
@@ -429,6 +432,63 @@ public class FinancialLedgerService {
                 "Payout clearing");
         assertBalanced(journal);
         journalRepository.save(journal);
+    }
+
+    @Transactional(readOnly = true)
+    public PlatformWalletResponse platformWallet(AuthenticatedUser actor) {
+        requirePlatformAdmin(actor);
+        return fromBalances("KES", entryRepository.balancesByType("KES"));
+    }
+
+    @Transactional(readOnly = true)
+    public CheckoutShareRow checkoutShare(UUID organizationId) {
+        CheckoutShareRow share = entryRepository.checkoutShare(organizationId);
+        if (share == null || share.getPayable() == null || share.getCommission() == null) {
+            return new CheckoutShareRow() {
+                @Override
+                public BigDecimal getPayable() {
+                    return BigDecimal.ZERO;
+                }
+
+                @Override
+                public BigDecimal getCommission() {
+                    return BigDecimal.ZERO;
+                }
+            };
+        }
+        return share;
+    }
+
+    static PlatformWalletResponse fromBalances(String currency, java.util.List<AccountBalanceRow> rows) {
+        BigDecimal collected = BigDecimal.ZERO;
+        BigDecimal distributor = BigDecimal.ZERO;
+        BigDecimal manufacturer = BigDecimal.ZERO;
+        BigDecimal revenue = BigDecimal.ZERO;
+        BigDecimal held = BigDecimal.ZERO;
+        for (AccountBalanceRow row : rows) {
+            BigDecimal balance = row.getBalance() == null ? BigDecimal.ZERO : row.getBalance();
+            String type = row.getAccountType() == null ? "" : row.getAccountType();
+            switch (type) {
+                case "PROVIDER_CLEARING" -> collected = collected.add(balance.negate());
+                case "PLATFORM_REVENUE" -> revenue = revenue.add(balance);
+                case "PLATFORM_CLEARING" -> held = held.add(balance);
+                case "ORGANIZATION_PAYABLE" -> {
+                    if ("MANUFACTURER".equals(row.getOrganizationType())) {
+                        manufacturer = manufacturer.add(balance);
+                    } else {
+                        distributor = distributor.add(balance);
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return new PlatformWalletResponse(currency, money(collected), money(distributor),
+                money(manufacturer), money(revenue), money(held));
+    }
+
+    private static BigDecimal money(BigDecimal amount) {
+        return amount.setScale(2, RoundingMode.HALF_UP);
     }
 
     @Transactional(readOnly = true)

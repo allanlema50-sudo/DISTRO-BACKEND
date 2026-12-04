@@ -17,6 +17,7 @@ public record TripStopResponse(
         String contactPhone,
         UUID manufacturerShipmentGroupId,
         String manufacturerShipmentReference,
-        List<String> purchaseOrderNumbers
+        List<String> purchaseOrderNumbers,
+        List<UUID> purchaseOrderIds
 ) {
 }

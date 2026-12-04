@@ -72,7 +72,7 @@ class TripServiceTest {
 
         TripLocation location = new TripLocation("Warehouse", "Main Road", 0.0, 0.0);
         TripRequest.TripStopRequest stop = new TripRequest.TripStopRequest(
-                2, location, null, null, null, null, null, null, null);
+                2, location, null, null, null, null, null, null, null, null);
         TripRequest request = new TripRequest(TripType.DELIVERY, location, null, null, List.of(stop));
 
         assertThatThrownBy(() -> tripService.createTrip(principal(organizationId), request))

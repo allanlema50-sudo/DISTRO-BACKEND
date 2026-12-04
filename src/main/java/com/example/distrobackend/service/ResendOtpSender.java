@@ -34,8 +34,19 @@ public class ResendOtpSender implements OtpSender {
 
     @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes) {
+        send(user, purpose, code, ttlMinutes, null);
+    }
+
+    @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference) {
+        send(user, purpose, code, ttlMinutes, reference, null);
+    }
+
+    @Override
+    public void send(User user, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                     String instruction) {
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
-            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes);
+            sendViaEmail(user.getEmail(), purpose, code, ttlMinutes, reference, instruction);
         }
         else {
             throw new ApiException(ErrorCode.INTERNAL_ERROR,
@@ -43,7 +54,8 @@ public class ResendOtpSender implements OtpSender {
         }
     }
 
-    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes) {
+    private void sendViaEmail(String email, OtpPurpose purpose, String code, long ttlMinutes, String reference,
+                               String instruction) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
@@ -53,7 +65,18 @@ public class ResendOtpSender implements OtpSender {
             body.put("from", "Distro <" + fromEmail + ">");
             body.put("to", List.of(email));
             body.put("subject", "Your Distro Verification Code");
-            body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code is: <strong>" + code + "</strong></p><p>This code expires in " + ttlMinutes + " minutes.</p>");
+            String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
+            boolean delivery = purpose == OtpPurpose.DELIVERY_CONFIRMATION;
+            String detail = delivery
+                    ? (instruction == null || instruction.isBlank()
+                    ? "Give this code to the driver to complete the delivery."
+                    : instruction.trim())
+                    : "This code expires in " + ttlMinutes + " minutes.";
+            String lifetime = delivery
+                    ? "<p>This delivery code stays valid until the delivery is confirmed.</p>"
+                    : "<p>This code expires in " + ttlMinutes + " minutes.</p>";
+            body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code" + about
+                    + " is: <strong>" + code + "</strong></p><p>" + detail + "</p>" + lifetime);
 
             HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
             restTemplate.postForObject("https://api.resend.com/emails", request, String.class);

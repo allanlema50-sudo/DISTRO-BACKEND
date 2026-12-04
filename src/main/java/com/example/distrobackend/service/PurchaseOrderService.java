@@ -22,6 +22,7 @@ import com.example.distrobackend.dto.CreatePurchaseOrderRequest;
 import com.example.distrobackend.dto.PurchaseOrderDecisionRequest;
 import com.example.distrobackend.dto.PurchaseOrderItemResponse;
 import com.example.distrobackend.dto.PurchaseOrderResponse;
+import com.example.distrobackend.dto.PurchaseOrderTracking;
 import com.example.distrobackend.dto.PurchaseOrderSettlementResponse;
 import com.example.distrobackend.dto.PickPurchaseOrderItemRequest;
 import com.example.distrobackend.dto.PackPurchaseOrderRequest;
@@ -29,15 +30,17 @@ import com.example.distrobackend.repository.OrganizationRepository;
 import com.example.distrobackend.repository.PurchaseOrderRepository;
 import com.example.distrobackend.repository.PurchaseOrderSettlementPaymentRepository;
 import com.example.distrobackend.repository.PurchaseOrderSettlementRepository;
+import com.example.distrobackend.repository.PurchaseOrderShipmentGroupRepository;
 import com.example.distrobackend.repository.PurchaseOrderShipmentRepository;
 import com.example.distrobackend.repository.StockItemRepository;
 import com.example.distrobackend.repository.StockMovementRepository;
 import com.example.distrobackend.repository.UserRepository;
-import com.example.distrobackend.repository.DistributorProductAuthorizationRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,10 +53,12 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class PurchaseOrderService {
+    private static final Logger log = LoggerFactory.getLogger(PurchaseOrderService.class);
 
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final PurchaseOrderSettlementRepository settlementRepository;
     private final PurchaseOrderShipmentRepository purchaseOrderShipmentRepository;
+    private final PurchaseOrderShipmentGroupRepository purchaseOrderShipmentGroupRepository;
     private final StockLocationService stockLocationService;
     private final OrganizationRepository organizationRepository;
     private final StockItemRepository stockItemRepository;
@@ -61,7 +66,6 @@ public class PurchaseOrderService {
     private final UserRepository userRepository;
     private final NotificationService notificationService;
     private final ProductAuthorizationService productAuthorizationService;
-    private final DistributorProductAuthorizationRepository authorizationRepository;
     private final PurchaseOrderSettlementPaymentRepository settlementPaymentRepository;
 
     @Transactional
@@ -104,14 +108,8 @@ public class PurchaseOrderService {
                     || stockItem.getPublicationStatus() != ProductPublicationStatus.PUBLISHED) {
                 throw new ApiException(ErrorCode.BAD_REQUEST, "Supplier stock item is inactive: " + stockItem.getSku());
             }
-            if (!productAuthorizationService.isApproved(stockItem.getId(), buyer.getId())) {
-                throw new ApiException(ErrorCode.ACCESS_DENIED,
-                        "The distributor is not authorized to purchase this manufacturer product");
-            }
-
-            var authorization = authorizationRepository
-                    .findByProduct_IdAndDistributorOrganization_Id(stockItem.getId(), buyer.getId())
-                    .orElseThrow(() -> new ApiException(ErrorCode.ACCESS_DENIED));
+            var authorization = productAuthorizationService.requireApprovedPurchase(
+                    buyer.getId(), supplier.getId(), stockItem);
             if (authorization.getMinimumOrderQuantity() != null
                     && requestItem.quantity() < authorization.getMinimumOrderQuantity()) {
                 throw new ApiException(ErrorCode.BAD_REQUEST,
@@ -394,6 +392,13 @@ public class PurchaseOrderService {
                 : purchaseOrder.getCheckout().getPayment();
         BigDecimal paidSoFar = settlementRepository.sumAmountPaid(purchaseOrder.getId());
         BigDecimal amountPaid = paidSoFar == null ? BigDecimal.ZERO : paidSoFar;
+        if (checkoutPayment != null
+                && checkoutPayment.getStatus() == com.example.distrobackend.Domain.enums.CheckoutPaymentStatus.SUCCESS
+                && checkoutPayment.getAmount() != null
+                && checkoutPayment.getAmount().compareTo(amountPaid) > 0) {
+            amountPaid = checkoutPayment.getAmount().min(purchaseOrder.getTotalAmount());
+        }
+        PurchaseOrderTracking tracking = tracking(purchaseOrder);
         return new PurchaseOrderResponse(
                 purchaseOrder.getId(), purchaseOrder.getPurchaseOrderNumber(),
                 purchaseOrder.getBuyerOrganization().getId(), purchaseOrder.getSupplierOrganization().getId(),
@@ -424,13 +429,14 @@ public class PurchaseOrderService {
                 checkoutPayment == null || checkoutPayment.getStatus() != com.example.distrobackend.Domain.enums.CheckoutPaymentStatus.SUCCESS
                         ? BigDecimal.ZERO : checkoutPayment.getAmount(),
                 checkoutPayment == null ? null : checkoutPayment.getConfirmedAt(),
-                fulfilmentStatus(purchaseOrder),
+                fulfilmentStatus(purchaseOrder, tracking),
                 purchaseOrder.getStatus() == PurchaseOrderStatus.APPROVED
                         && paymentSatisfied(purchaseOrder) && dispatchReady(purchaseOrder),
                 purchaseOrder.getPackageCount(),
                 purchaseOrder.getPaymentTerms(), purchaseOrder.getDueAt(),
                 false, amountPaid,
-                purchaseOrder.getTotalAmount().subtract(amountPaid).max(BigDecimal.ZERO));
+                purchaseOrder.getTotalAmount().subtract(amountPaid).max(BigDecimal.ZERO),
+                tracking);
     }
 
     private boolean isPurchaseOrderPaid(PurchaseOrder order) {
@@ -443,7 +449,86 @@ public class PurchaseOrderService {
                 settlementRepository.findByPurchaseOrderIdOrderByCreatedAtDesc(order.getId()));
     }
 
-    private String fulfilmentStatus(PurchaseOrder order) {
+    private PurchaseOrderTracking tracking(PurchaseOrder order) {
+        try {
+            return readTracking(order);
+        } catch (RuntimeException ex) {
+            log.warn("Purchase order {} stayed visible without route tracking", order.getId(), ex);
+            return null;
+        }
+    }
+
+    private PurchaseOrderTracking readTracking(PurchaseOrder order) {
+        if (purchaseOrderShipmentRepository == null || purchaseOrderShipmentGroupRepository == null) return null;
+        var found = purchaseOrderShipmentRepository.findByPurchaseOrderId(order.getId());
+        if (found == null || found.isEmpty()) return null;
+        var shipment = found.get();
+        var origin = shipment.getOriginWarehouse();
+        var destination = shipment.getDestinationWarehouse();
+        java.util.UUID tripId = null;
+        String tripNumber = null;
+        String tripStatus = null;
+        String driverName = null;
+        String vehicleRegistration = null;
+        var group = purchaseOrderShipmentGroupRepository.findForTracking(shipment.getId()).orElse(null);
+        if (group != null) {
+            if (group.getOriginWarehouse() != null) origin = group.getOriginWarehouse();
+            if (group.getDestinationWarehouse() != null) destination = group.getDestinationWarehouse();
+            var trip = group.getTrip();
+            if (trip != null) {
+                tripId = trip.getId();
+                tripNumber = trip.getTripNumber();
+                tripStatus = trip.getStatus() == null ? null : trip.getStatus().name();
+                if (trip.getRider() != null) driverName = trip.getRider().getFullName();
+                if (trip.getVehicle() != null) vehicleRegistration = trip.getVehicle().getRegistrationNumber();
+                if (hasPin(trip.getOriginLat(), trip.getOriginLng())) {
+                    return new PurchaseOrderTracking(shipment.getId(),
+                            shipment.getStatus() == null ? null : shipment.getStatus().name(),
+                            tripId, tripNumber, tripStatus, driverName, vehicleRegistration,
+                            trip.getOriginName(), trip.getOriginAddress(), trip.getOriginLat(), trip.getOriginLng(),
+                            placeName(destination), placeAddress(destination),
+                            destination == null ? null : destination.getLatitude(),
+                            destination == null ? null : destination.getLongitude());
+                }
+            }
+        }
+        return new PurchaseOrderTracking(shipment.getId(),
+                shipment.getStatus() == null ? null : shipment.getStatus().name(),
+                tripId, tripNumber, tripStatus, driverName, vehicleRegistration,
+                placeName(origin), placeAddress(origin),
+                origin == null ? null : origin.getLatitude(),
+                origin == null ? null : origin.getLongitude(),
+                placeName(destination), placeAddress(destination),
+                destination == null ? null : destination.getLatitude(),
+                destination == null ? null : destination.getLongitude());
+    }
+
+    private static boolean hasPin(Double latitude, Double longitude) {
+        return latitude != null && longitude != null && !(latitude == 0d && longitude == 0d);
+    }
+
+    private static String placeName(com.example.distrobackend.Domain.entity.Warehouse warehouse) {
+        return warehouse == null ? null : warehouse.getName();
+    }
+
+    private static String placeAddress(com.example.distrobackend.Domain.entity.Warehouse warehouse) {
+        return warehouse == null ? null : warehouse.getAddress();
+    }
+
+    private String fulfilmentStatus(PurchaseOrder order, PurchaseOrderTracking tracking) {
+        if (order.getStatus() == PurchaseOrderStatus.FULFILLED) return "FULFILLED";
+        if (tracking != null) {
+            boolean moving = "IN_TRANSIT".equals(tracking.shipmentStatus())
+                    || "ONGOING".equals(tracking.tripStatus())
+                    || "DELAYED".equals(tracking.tripStatus());
+            if (moving) return "IN_TRANSIT";
+            if ("DELIVERED".equals(tracking.shipmentStatus())) return "DELIVERED";
+            if ("RECEIVED".equals(tracking.shipmentStatus())) return "RECEIVED";
+        }
+        return fulfilmentProgress(order);
+    }
+
+    private String fulfilmentProgress(PurchaseOrder order) {
         if (order.getFulfilmentStatus() != null && order.getFulfilmentStatus().endsWith("_EXCEPTION")) {
             return order.getFulfilmentStatus();
         }

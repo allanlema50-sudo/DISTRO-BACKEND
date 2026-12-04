@@ -159,6 +159,44 @@ public class ProductAuthorizationService {
                 productId, distributorId, ProductAuthorizationStatus.APPROVED);
     }
 
+    public DistributorProductAuthorization requireApprovedPurchase(UUID distributorId, UUID supplierId,
+                                                                   StockItem product) {
+        if (product == null || product.getOrganization() == null
+                || !supplierId.equals(product.getOrganization().getId())) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "This product belongs to another manufacturer");
+        }
+        DistributorProductAuthorization authorization = authorizationRepository
+                .findByProduct_IdAndDistributorOrganization_Id(product.getId(), distributorId)
+                .orElseThrow(() -> new ApiException(ErrorCode.ACCESS_DENIED,
+                        "This distributor has no authorization request for " + product.getSku()));
+        if (authorization.getDistributorOrganization() == null
+                || !distributorId.equals(authorization.getDistributorOrganization().getId())) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "This authorization belongs to another distributor");
+        }
+        if (authorization.getManufacturerOrganization() == null
+                || !supplierId.equals(authorization.getManufacturerOrganization().getId())
+                || !supplierId.equals(product.getOrganization().getId())) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED, "This authorization belongs to another manufacturer");
+        }
+        if (authorization.getStatus() == ProductAuthorizationStatus.APPROVED) {
+            return authorization;
+        }
+        if (authorization.getStatus() == ProductAuthorizationStatus.PENDING) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "The authorization request for " + product.getSku() + " is still pending");
+        }
+        if (authorization.getStatus() == ProductAuthorizationStatus.REJECTED) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "The authorization request for " + product.getSku() + " was rejected");
+        }
+        if (authorization.getStatus() == ProductAuthorizationStatus.REVOKED) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED,
+                    "The authorization for " + product.getSku() + " was revoked");
+        }
+        throw new ApiException(ErrorCode.ACCESS_DENIED,
+                "The distributor is not authorized to purchase " + product.getSku());
+    }
+
     private static void validateDecisionNote(String note) {
         if (note != null && note.length() > MAX_DECISION_NOTE_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST,

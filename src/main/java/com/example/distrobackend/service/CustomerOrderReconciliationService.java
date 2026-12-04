@@ -4,6 +4,7 @@ import com.example.distrobackend.Domain.entity.CustomerDeliveryIssue;
 import com.example.distrobackend.Domain.entity.CustomerOrderProviderCharge;
 import com.example.distrobackend.Domain.entity.CustomerOrderShare;
 import com.example.distrobackend.Domain.entity.Order;
+import com.example.distrobackend.Domain.entity.Payment;
 import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.Payment;
 import com.example.distrobackend.Domain.entity.SupplierSettlement;
@@ -140,6 +141,74 @@ public class CustomerOrderReconciliationService {
         order.setPlatformFeeAmount(split.fee());
         order.setReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED);
         orderRepository.save(order);
+    }
+
+    /**
+     * One customer payment covers every distributor in the cart. The platform
+     * holds the total, takes the goods fee from each distributor, and leaves
+     * that distributor's delivery fee pending until a driver is assigned.
+     * A MyDistro hired driver keeps the delivery fee on the platform.
+     */
+    @Transactional
+    public void reconcileCart(Payment payment, List<Order> orders) {
+        if (payment == null || orders == null || orders.isEmpty()) {
+            return;
+        }
+        BigDecimal expected = BigDecimal.ZERO;
+        for (Order order : orders) {
+            if (order.getTotalAmount() == null) {
+                return;
+            }
+            expected = expected.add(order.getTotalAmount());
+        }
+        if (payment.getAmount() == null || payment.getAmount().compareTo(expected) != 0) {
+            for (Order order : orders) {
+                order.setReconciliationStatus(CustomerOrderReconciliationStatus.FAILED);
+                orderRepository.save(order);
+            }
+            return;
+        }
+        if (!financialLedgerService.recordCustomerOrderPlatformHold(
+                payment.getId(), payment.getAmount(), payment.getCurrency())) {
+            return;
+        }
+        if (!chargeRepository.existsByPayment_Id(payment.getId())) {
+            CustomerOrderProviderCharge charge = new CustomerOrderProviderCharge();
+            charge.setOrder(orders.get(0));
+            charge.setPayment(payment);
+            charge.setCurrency(payment.getCurrency());
+            charge.setAmount(null);
+            charge.setPayer("UNDECIDED");
+            chargeRepository.save(charge);
+        }
+        for (Order order : orders) {
+            if (order.getReconciliationStatus() != null || !shareRepository.findByOrder_Id(order.getId()).isEmpty()) {
+                continue;
+            }
+            if (order.getSubtotalAmount() == null || order.getDeliveryFee() == null) {
+                order.setReconciliationStatus(CustomerOrderReconciliationStatus.FAILED);
+                orderRepository.save(order);
+                continue;
+            }
+            CustomerOrderShareMath.Split split = CustomerOrderShareMath.split(
+                    order.getSubtotalAmount(), order.getDeliveryFee(), feeRatePercent, 2);
+            if (split.fee().signum() > 0) {
+                financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency());
+            }
+            CustomerOrderShare goodsShare = saveShare(order, order.getOrganization(), CustomerShareType.GOODS,
+                    split.goodsShare(), feeRatePercent, payment.getCurrency());
+            goodsShare.setStatus(CustomerShareStatus.CLEARED);
+            shareRepository.save(goodsShare);
+            financialLedgerService.recordCustomerOrderShareCleared(
+                    goodsShare.getId(), order.getOrganization(), split.goodsShare(), payment.getCurrency());
+            if (split.delivery().signum() > 0) {
+                saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null, payment.getCurrency());
+            }
+            order.setPlatformFeeRatePercent(feeRatePercent);
+            order.setPlatformFeeAmount(split.fee());
+            order.setReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED);
+            orderRepository.save(order);
+        }
     }
 
     @Transactional

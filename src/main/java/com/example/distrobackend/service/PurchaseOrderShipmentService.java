@@ -44,6 +44,7 @@ import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.repository.WarehouseRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -81,6 +82,7 @@ public class PurchaseOrderShipmentService {
     private final TripRepository tripRepository;
     private final TripStatusHistoryRepository tripStatusHistoryRepository;
     private final com.example.distrobackend.repository.ResellerListingRepository resellerListingRepository;
+    private final ObjectProvider<TripService> tripHandover;
 
     /**
      * Creates the existing manufacturer shipment record once a centralized
@@ -152,8 +154,8 @@ public class PurchaseOrderShipmentService {
                     item.setDistributorOffer(resolveOffer(item, order.getBuyerOrganization(), warehouse));
                 }
             } catch (ApiException ex) {
-                setFulfilmentException(order, "DISTRIBUTOR_OFFER_EXCEPTION");
-                continue;
+                // The manufacturer stock hold does not depend on which distributor
+                // catalogue row will receive the goods. Receipt can resolve that later.
             }
             if (!reserveStock(order)) {
                 setFulfilmentException(order, "INVENTORY_EXCEPTION");
@@ -531,9 +533,10 @@ public class PurchaseOrderShipmentService {
         if (shipment.getStatus() == PurchaseOrderShipmentStatus.RECEIVED) {
             return PurchaseOrderShipmentResponse.from(shipment);
         }
-        if (shipment.getStatus() != PurchaseOrderShipmentStatus.DELIVERED) {
+        if (shipment.getStatus() != PurchaseOrderShipmentStatus.IN_TRANSIT
+                && shipment.getStatus() != PurchaseOrderShipmentStatus.DELIVERED) {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
-                    "Only a delivered shipment can be received");
+                    "Record receipt after the manufacturer dispatches the shipment. The delivery code fulfills the order.");
         }
 
         Warehouse warehouse = warehouseRepository.findByIdAndOrganization_IdForUpdate(
@@ -640,16 +643,44 @@ public class PurchaseOrderShipmentService {
         shipment.setReceivedAt(now);
         shipment.setReceiptNote(trimToNull(request == null ? null : request.note()));
         shipment.setLastUpdatedBy(userRepository.getReferenceById(actor.userId()));
-        purchaseOrder.setStatus(PurchaseOrderStatus.FULFILLED);
-        purchaseOrder.setFulfilledAt(now);
         shipmentRepository.save(shipment);
-        purchaseOrderRepository.save(purchaseOrder);
-        updateConsolidationStatus(shipment, PurchaseOrderShipmentStatus.RECEIVED, actor);
+        if (purchaseOrder.getStatus() != PurchaseOrderStatus.FULFILLED) {
+            purchaseOrder.setStatus(PurchaseOrderStatus.FULFILLED);
+            purchaseOrder.setFulfilledAt(now);
+            purchaseOrderRepository.save(purchaseOrder);
+        }
+        closeManufacturerHandover(shipment);
         notifyOrganizationAdministrators(purchaseOrder.getSupplierOrganization(),
                 "Shipment received", "The distributor received shipment for purchase order "
                         + purchaseOrder.getPurchaseOrderNumber() + ".",
                 NotificationPriority.MEDIUM, shipment.getId());
         return PurchaseOrderShipmentResponse.from(shipment);
+    }
+
+    /**
+     * The distributor's receipt is enough to fulfill the order when the driver
+     * has not entered the delivery code yet. A code entered first already
+     * fulfilled it, and the receipt still adds the goods to distributor stock.
+     */
+    private void closeManufacturerHandover(PurchaseOrderShipment shipment) {
+        java.util.Optional<UUID> groupId = shipmentGroupRepository.findIdByShipmentId(shipment.getId());
+        if (groupId == null || groupId.isEmpty()) return;
+        java.util.Optional<PurchaseOrderShipmentGroup> found = shipmentGroupRepository.findForDeliveryCode(groupId.get());
+        if (found != null) {
+            found.ifPresent(group -> {
+                boolean closed = group.getShipments().stream().allMatch(member ->
+                        member.getId().equals(shipment.getId())
+                                || member.getStatus() == PurchaseOrderShipmentStatus.RECEIVED
+                                || member.getStatus() == PurchaseOrderShipmentStatus.CANCELLED);
+                if (closed && group.getStatus() != ManufacturerShipmentStatus.RECEIVED) {
+                    group.setStatus(ManufacturerShipmentStatus.RECEIVED);
+                    shipmentGroupRepository.save(group);
+                }
+            });
+        }
+        if (tripHandover == null) return;
+        TripService handover = tripHandover.getIfAvailable();
+        if (handover != null) handover.completeManufacturerHandover(groupId.get());
     }
 
     private void updateConsolidationStatus(PurchaseOrderShipment shipment,
@@ -764,13 +795,20 @@ public class PurchaseOrderShipmentService {
                 buyer.getId(), item.getStockItem().getId(), warehouse.getId()).stream()
                 .filter(StockItem::isActive)
                 .toList();
-        if (offers.size() != 1) {
-            throw new ApiException(ErrorCode.CONFLICT,
-                    offers.isEmpty()
-                            ? "No distributor offer exists for a shipment item"
-                            : "Multiple distributor offers match a shipment item; select an offer when creating the purchase order");
+        if (offers.isEmpty()) {
+            throw new ApiException(ErrorCode.CONFLICT, "No distributor offer exists for a shipment item");
         }
-        return offers.get(0);
+        // A paid checkout has already chosen the manufacturer product. Extra
+        // catalogue rows for that same product and warehouse must not leave
+        // the manufacturer order unpaid-looking and unpickable.
+        StockItem selected = offers.get(0);
+        for (StockItem offer : offers) {
+            int stockComparison = Integer.compare(offer.getQuantityOnHand(), selected.getQuantityOnHand());
+            boolean older = stockComparison == 0 && offer.getId() != null && selected.getId() != null
+                    && offer.getId().compareTo(selected.getId()) < 0;
+            if (stockComparison > 0 || older) selected = offer;
+        }
+        return selected;
     }
 
     private PurchaseOrder lockedPurchaseOrder(UUID purchaseOrderId) {

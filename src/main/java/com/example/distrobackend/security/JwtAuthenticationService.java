@@ -102,10 +102,9 @@ public class JwtAuthenticationService {
         if (role == UserRole.SUPER_ADMIN && (organizationId != null || organizationType != null)) {
             throw new IllegalArgumentException("Platform administrators cannot carry organization claims");
         }
-        if (role == UserRole.DRIVER && organizationId != null
-                && organizationType != Organizationtype.DISTRIBUTOR) {
-            throw new IllegalArgumentException("Organization-linked drivers must belong to a distributor");
-        }
+        // A driver may be in the platform pool (no organization) or employed by a
+        // manufacturer or a distributor. authenticateBearer still rejects a token
+        // whose organization does not match the driver record.
     }
 
     private static String requiredClaim(Claims claims, String name) {

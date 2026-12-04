@@ -3,6 +3,7 @@ package com.example.distrobackend.controller.admin;
 import com.example.distrobackend.dto.CommissionRuleResponse;
 import com.example.distrobackend.dto.CreateCommissionRuleRequest;
 import com.example.distrobackend.dto.CustomerWalletResponse;
+import com.example.distrobackend.dto.PlatformWalletResponse;
 import com.example.distrobackend.dto.LedgerJournalResponse;
 import com.example.distrobackend.dto.CreateSettlementBatchRequest;
 import com.example.distrobackend.dto.PayoutBeneficiaryResponse;
@@ -85,6 +86,11 @@ public class AdminFinancialController {
     @GetMapping("/customer-wallet")
     public CustomerWalletResponse customerWallet(@AuthenticationPrincipal AuthenticatedUser actor) {
         return customerPaymentWalletService.settleAndSummarize(null);
+    }
+
+    @GetMapping("/wallet")
+    public PlatformWalletResponse platformWallet(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return financialLedgerService.platformWallet(actor);
     }
 
     @GetMapping("/ledger/journals")

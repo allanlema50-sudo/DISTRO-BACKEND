@@ -2,6 +2,7 @@ package com.example.distrobackend.dto;
 
 import com.example.distrobackend.Domain.entity.PurchaseOrderShipment;
 import com.example.distrobackend.Domain.enums.PurchaseOrderShipmentStatus;
+import com.example.distrobackend.Domain.enums.PurchaseOrderStatus;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -38,7 +39,8 @@ public record PurchaseOrderShipmentResponse(
         String destinationCity,
         Double destinationLatitude,
         Double destinationLongitude,
-        String routePlanningStatus
+        String routePlanningStatus,
+        PurchaseOrderStatus purchaseOrderStatus
 ) {
     public static PurchaseOrderShipmentResponse from(PurchaseOrderShipment shipment) {
         return new PurchaseOrderShipmentResponse(
@@ -61,12 +63,7 @@ public record PurchaseOrderShipmentResponse(
                 shipment.getReceivedAt(),
                 shipment.getCreatedAt(),
                 shipment.getUpdatedAt(),
-                shipment.getReceiptLines().stream().map(line -> new PurchaseOrderShipmentReceiptLineResponse(
-                        line.getPurchaseOrderItem().getId(),
-                        line.getPurchaseOrderItem().getStockItem().getId(),
-                        line.getPurchaseOrderItem().getProductNameSnapshot() == null ? line.getPurchaseOrderItem().getStockItem().getName() : line.getPurchaseOrderItem().getProductNameSnapshot(),
-                        line.getExpectedQuantity(), line.getAcceptedQuantity(),
-                        line.getDamagedQuantity(), line.getMissingQuantity())).toList(),
+                lines(shipment),
                 shipment.getOriginWarehouse() == null ? null : shipment.getOriginWarehouse().getId(),
                 shipment.getOriginWarehouse() == null ? null : shipment.getOriginWarehouse().getName(),
                 shipment.getOriginWarehouse() == null ? null : shipment.getOriginWarehouse().getAddress(),
@@ -77,7 +74,36 @@ public record PurchaseOrderShipmentResponse(
                 shipment.getDestinationWarehouse().getCity(),
                 shipment.getDestinationWarehouse().getLatitude(),
                 shipment.getDestinationWarehouse().getLongitude(),
-                hasRoutePins(shipment) ? "READY" : "LOCATION_DATA_REQUIRED");
+                hasRoutePins(shipment) ? "READY" : "LOCATION_DATA_REQUIRED",
+                shipment.getPurchaseOrder().getStatus());
+    }
+
+    private static List<PurchaseOrderShipmentReceiptLineResponse> lines(PurchaseOrderShipment shipment) {
+        if (shipment.getReceiptLines() != null && !shipment.getReceiptLines().isEmpty()) {
+            return shipment.getReceiptLines().stream().map(line -> new PurchaseOrderShipmentReceiptLineResponse(
+                    line.getPurchaseOrderItem().getId(),
+                    line.getPurchaseOrderItem().getStockItem().getId(),
+                    productName(line.getPurchaseOrderItem()),
+                    line.getExpectedQuantity(), line.getAcceptedQuantity(),
+                    line.getDamagedQuantity(), line.getMissingQuantity())).toList();
+        }
+        if (shipment.getPurchaseOrder().getItems() == null) {
+            return List.of();
+        }
+        return shipment.getPurchaseOrder().getItems().stream()
+                .map(item -> new PurchaseOrderShipmentReceiptLineResponse(
+                        item.getId(),
+                        item.getStockItem().getId(),
+                        productName(item),
+                        item.getQuantity(), 0, 0, 0))
+                .toList();
+    }
+
+    private static String productName(com.example.distrobackend.Domain.entity.PurchaseOrderItem item) {
+        if (item.getProductNameSnapshot() != null && !item.getProductNameSnapshot().isBlank()) {
+            return item.getProductNameSnapshot();
+        }
+        return item.getStockItem().getName();
     }
 
     private static boolean hasRoutePins(PurchaseOrderShipment shipment) {

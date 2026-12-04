@@ -44,6 +44,7 @@ public interface PurchaseOrderShipmentRepository extends JpaRepository<PurchaseO
             + "join fetch p.buyerOrganization buyer "
             + "join fetch p.supplierOrganization supplier "
             + "join fetch s.destinationWarehouse warehouse "
+            + "left join fetch s.originWarehouse "
             + "where p.id = :purchaseOrderId")
     Optional<PurchaseOrderShipment> findByPurchaseOrderId(@Param("purchaseOrderId") UUID purchaseOrderId);
 

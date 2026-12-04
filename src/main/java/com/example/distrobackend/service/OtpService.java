@@ -53,7 +53,11 @@ public class OtpService {
     @Value("${otp.provider:http}")
     private String otpProvider;
 
-    /** Delivery codes outlive a login OTP so a presentation can reach the handover. */
+    /**
+     * Kept so an older setting does not fail startup. Delivery codes are not
+     * rejected when this window passes. Account verification and password
+     * reset still use {@code app.otp.ttl-minutes}.
+     */
     @Value("${app.otp.delivery-ttl-minutes:30}")
     private long deliveryTtlMinutes;
 
@@ -166,6 +170,7 @@ public class OtpService {
     public DeliveryOtpResponse issueDelivery(User recipient, TripStop stop, String reference, String instruction) {
         OffsetDateTime now = OffsetDateTime.now();
         long minutes = deliveryTtlMinutes > 0 ? deliveryTtlMinutes : ttlMinutes;
+        OffsetDateTime deliveryExpiresAt = now.plusYears(10);
         RememberedDeliveryCode remembered = deliveryCodes.get(stop.getId());
         boolean coolingDown = repository.findFirstByDeliveryStop_IdOrderByCreatedAtDesc(stop.getId())
                 .filter(last -> last.getStatus() == OtpStatus.PENDING)
@@ -194,7 +199,7 @@ public class OtpService {
         otp.setPurpose(OtpPurpose.DELIVERY_CONFIRMATION);
         otp.setStatus(OtpStatus.PENDING);
         otp.setMaxAttempts((short) maxAttempts);
-        otp.setExpiresAt(now.plusMinutes(minutes));
+        otp.setExpiresAt(deliveryExpiresAt);
         repository.save(otp);
         try {
             otpSender.send(recipient, OtpPurpose.DELIVERY_CONFIRMATION, code, minutes, reference, instruction);
@@ -205,7 +210,7 @@ public class OtpService {
             }
             // The customer app shows the code. A missing SMS provider must not cancel dispatch.
         }
-        deliveryCodes.put(stop.getId(), new RememberedDeliveryCode(code, now.plusMinutes(minutes)));
+        deliveryCodes.put(stop.getId(), new RememberedDeliveryCode(code, deliveryExpiresAt));
         return new DeliveryOtpResponse(code, minutes);
     }
 
@@ -236,10 +241,6 @@ public class OtpService {
         OtpVerification otp = repository.findFirstByDeliveryStop_IdOrderByCreatedAtDesc(stop.getId())
                 .filter(o -> o.getStatus() == OtpStatus.PENDING)
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_OTP));
-        if (otp.getExpiresAt().isBefore(now)) {
-            otp.setStatus(OtpStatus.EXPIRED);
-            throw new ApiException(ErrorCode.OTP_EXPIRED);
-        }
         if (otp.getAttemptCount() >= otp.getMaxAttempts()) {
             otp.setStatus(OtpStatus.FAILED);
             throw new ApiException(ErrorCode.OTP_ATTEMPTS_EXCEEDED);

@@ -66,14 +66,17 @@ public class ResendOtpSender implements OtpSender {
             body.put("to", List.of(email));
             body.put("subject", "Your Distro Verification Code");
             String about = reference == null || reference.isBlank() ? "" : " for " + reference.trim();
-            String detail = purpose == OtpPurpose.DELIVERY_CONFIRMATION
+            boolean delivery = purpose == OtpPurpose.DELIVERY_CONFIRMATION;
+            String detail = delivery
                     ? (instruction == null || instruction.isBlank()
                     ? "Give this code to the driver to complete the delivery."
                     : instruction.trim())
                     : "This code expires in " + ttlMinutes + " minutes.";
+            String lifetime = delivery
+                    ? "<p>This delivery code stays valid until the delivery is confirmed.</p>"
+                    : "<p>This code expires in " + ttlMinutes + " minutes.</p>";
             body.put("html", "<h2>Distro Verification</h2><p>Your " + purpose + " code" + about
-                    + " is: <strong>" + code + "</strong></p><p>" + detail + "</p><p>This code expires in "
-                    + ttlMinutes + " minutes.</p>");
+                    + " is: <strong>" + code + "</strong></p><p>" + detail + "</p>" + lifetime);
 
             HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
             restTemplate.postForObject("https://api.resend.com/emails", request, String.class);

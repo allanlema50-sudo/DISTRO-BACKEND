@@ -6,7 +6,6 @@ import com.example.distrobackend.Domain.entity.CustomerOrderShare;
 import com.example.distrobackend.Domain.entity.Order;
 import com.example.distrobackend.Domain.entity.Payment;
 import com.example.distrobackend.Domain.entity.Organization;
-import com.example.distrobackend.Domain.entity.Payment;
 import com.example.distrobackend.Domain.entity.SupplierSettlement;
 import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
@@ -173,8 +172,13 @@ public class CustomerOrderReconciliationService {
             }
             return;
         }
+        String providerMode = payment.getProviderMode() == null ? "UNKNOWN" : payment.getProviderMode();
+        boolean simulated = payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO;
+        BigDecimal providerFee = payment.getProviderFeeAmount() == null
+                ? BigDecimal.ZERO : payment.getProviderFeeAmount();
         if (!financialLedgerService.recordCustomerOrderPlatformHold(
-                payment.getId(), payment.getAmount(), payment.getCurrency())) {
+                payment.getId(), payment.getAmount(), providerFee, payment.getCurrency(),
+                payment.getProvider(), providerMode, simulated)) {
             return;
         }
         if (!chargeRepository.existsByPayment_Id(payment.getId())) {
@@ -182,8 +186,12 @@ public class CustomerOrderReconciliationService {
             charge.setOrder(orders.get(0));
             charge.setPayment(payment);
             charge.setCurrency(payment.getCurrency());
-            charge.setAmount(null);
-            charge.setPayer("UNDECIDED");
+            charge.setAmount(payment.getProviderFeeAmount());
+            charge.setPayer("PLATFORM");
+            charge.setProvider(payment.getProvider());
+            charge.setProviderMode(providerMode);
+            charge.setCalculationSource(payment.getProviderFeeAmount() == null
+                    ? "NOT_REPORTED" : "PROVIDER_REPORTED");
             chargeRepository.save(charge);
         }
         for (Order order : orders) {
@@ -195,21 +203,31 @@ public class CustomerOrderReconciliationService {
                 orderRepository.save(order);
                 continue;
             }
-            CustomerOrderShareMath.Split split = CustomerOrderShareMath.split(
-                    order.getSubtotalAmount(), order.getDeliveryFee(), feeRatePercent, 2);
+            CommissionRuleService.CommissionDecision commission = commissionRuleService.resolve(
+                    order.getOrganization().getType(), payment.getCurrency(),
+                    payment.getConfirmedAt() == null ? order.getCreatedAt() : payment.getConfirmedAt());
+            BigDecimal goods = order.getSubtotalAmount();
+            BigDecimal fee = goods.signum() <= 0 ? BigDecimal.ZERO
+                    : commission.calculate(goods, BigDecimal.ZERO).commission();
+            CustomerOrderShareMath.Split split = CustomerOrderShareMath.splitWithFee(
+                    goods, order.getDeliveryFee(), fee, 2);
             if (split.fee().signum() > 0) {
-                financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency());
+                financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency(),
+                        commission.ruleId(), payment.getProvider(), providerMode, simulated);
             }
             CustomerOrderShare goodsShare = saveShare(order, order.getOrganization(), CustomerShareType.GOODS,
-                    split.goodsShare(), feeRatePercent, payment.getCurrency());
+                    split.goodsShare(), commission.ratePercent(), payment.getCurrency(), payment.getProvider(), providerMode);
             goodsShare.setStatus(CustomerShareStatus.CLEARED);
             shareRepository.save(goodsShare);
             financialLedgerService.recordCustomerOrderShareCleared(
-                    goodsShare.getId(), order.getOrganization(), split.goodsShare(), payment.getCurrency());
+                    goodsShare.getId(), order.getOrganization(), split.goodsShare(), payment.getCurrency(),
+                    payment.getProvider(), providerMode, simulated);
             if (split.delivery().signum() > 0) {
-                saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null, payment.getCurrency());
+                saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null,
+                        payment.getCurrency(), payment.getProvider(), providerMode);
             }
-            order.setPlatformFeeRatePercent(feeRatePercent);
+            order.setPlatformFeeRatePercent(commission.ratePercent());
+            order.setPlatformFeeRuleId(commission.ruleId());
             order.setPlatformFeeAmount(split.fee());
             order.setReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED);
             orderRepository.save(order);

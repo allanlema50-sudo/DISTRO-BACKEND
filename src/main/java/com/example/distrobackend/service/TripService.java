@@ -1297,6 +1297,13 @@ public class TripService {
                 && !(latitude == 0d && longitude == 0d);
     }
 
+    private static void requireTripPin(Double latitude, Double longitude, String label) {
+        if (latitude == null || longitude == null || (latitude == 0d && longitude == 0d)) {
+            throw new ApiException(ErrorCode.BAD_REQUEST,
+                    label + " needs a map pin before this shipment can go on a trip.");
+        }
+    }
+
     /**
      * Completes the manufacturer stop when the distributor records receipt
      * before the driver enters the delivery code.

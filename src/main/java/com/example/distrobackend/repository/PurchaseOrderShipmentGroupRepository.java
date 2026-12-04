@@ -44,6 +44,8 @@ public interface PurchaseOrderShipmentGroupRepository extends JpaRepository<Purc
      * can run during dispatch without the purchase-order item bag.
      */
     @Query("select distinct shipmentGroup from PurchaseOrderShipmentGroup shipmentGroup "
+            + "left join fetch shipmentGroup.manufacturerOrganization "
+            + "left join fetch shipmentGroup.trip "
             + "left join fetch shipmentGroup.shipments shipment "
             + "left join fetch shipment.purchaseOrder purchaseOrder "
             + "left join fetch purchaseOrder.buyerOrganization "

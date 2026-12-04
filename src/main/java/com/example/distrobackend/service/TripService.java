@@ -59,6 +59,9 @@ public class TripService {
     @Autowired(required = false)
     private NotificationService notificationService;
 
+    @Autowired(required = false)
+    private TripStopRepository tripStopRepository;
+
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
         UUID organizationId = requireOrganization(actor);
@@ -1468,7 +1471,7 @@ public class TripService {
         UUID groupId = purchaseOrderShipmentGroupRepository.findIdByShipmentId(shipmentId)
                 .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT,
                         "Dispatch this shipment on a trip before entering the delivery code"));
-        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository.findWithDetails(groupId)
+        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository.findForDeliveryCode(groupId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Shipment group not found"));
         if (group.getTrip() == null) {
             throw new ApiException(ErrorCode.CONFLICT, "Dispatch this shipment on a trip before entering the delivery code");
@@ -1488,9 +1491,32 @@ public class TripService {
         return PurchaseOrderShipmentResponse.from(shipment);
     }
 
+    /**
+     * Emails a new delivery code for a stop that is already on the road.
+     * Used when the previous code was lost. The old pending code is retired.
+     */
+    @Transactional
+    public void reissueDeliveryCode(UUID stopId) {
+        if (tripStopRepository == null) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR, "Delivery codes cannot be reissued");
+        }
+        TripStop stop = tripStopRepository.findById(stopId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Stop not found"));
+        if (stop.getStatus() != StopStatus.IN_PROGRESS || stop.getPurchaseOrderShipmentGroup() == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "This stop is not waiting for a delivery code");
+        }
+        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository
+                .findForDeliveryCode(stop.getPurchaseOrderShipmentGroup().getId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Shipment group not found"));
+        if (group.getStatus() != ManufacturerShipmentStatus.IN_TRANSIT) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "Dispatch the trip before sending the delivery code");
+        }
+        issueManufacturerDeliveryCode(stop, group);
+    }
+
     private void confirmManufacturerDelivery(AuthenticatedUser actor, TripStop stop, String otp) {
         PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository
-                .findWithDetails(stop.getPurchaseOrderShipmentGroup().getId())
+                .findForDeliveryCode(stop.getPurchaseOrderShipmentGroup().getId())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Shipment group not found"));
         if (group.getStatus() != ManufacturerShipmentStatus.IN_TRANSIT) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Dispatch the trip before confirming this delivery");

@@ -44,11 +44,16 @@ public class HttpOtpSender implements OtpSender {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("X-API-Key", apiKey);
+        String message = purpose == OtpPurpose.DELIVERY_CONFIRMATION
+                ? "Your delivery code is " + code
+                + ". Give this code to the driver to complete the delivery."
+                + " This delivery code stays valid until the delivery is confirmed."
+                : "Your LogiFlow verification code is " + code
+                + ". It expires in " + ttlMinutes + " minutes.";
         Map<String, String> body = Map.of(
                 "to", phoneNumber,
                 "senderId", senderId,
-                "message", "Your LogiFlow verification code is " + code
-                        + ". It expires in " + ttlMinutes + " minutes.");
+                "message", message);
         try {
             darajaRestTemplate.postForEntity(endpoint, new HttpEntity<>(body, headers), Void.class);
         } catch (RuntimeException ex) {

@@ -40,6 +40,12 @@ public class EmailOtpSender implements OtpSender {
 
     @Override
     public void send(User user, OtpPurpose purpose, String code, long ttlMinutes) {
+        if (purpose == OtpPurpose.DELIVERY_CONFIRMATION) {
+            sendMessage(user, purpose, "Your delivery code is " + code
+                    + ". Give this code to the driver to complete the delivery."
+                    + " This delivery code stays valid until the delivery is confirmed.");
+            return;
+        }
         sendMessage(user, purpose, "Your " + purpose.name().toLowerCase().replace('_', ' ')
                 + " code is " + code + ". It expires in " + ttlMinutes + " minutes.");
     }
@@ -79,8 +85,8 @@ public class EmailOtpSender implements OtpSender {
             String how = instruction == null || instruction.isBlank()
                     ? "Give this code to the driver to complete the delivery."
                     : instruction.trim();
-            return "Your delivery code" + about + " is " + code
-                    + ". It expires in " + ttlMinutes + " minutes. " + how;
+            return "Your delivery code" + about + " is " + code + ". " + how
+                    + " This delivery code stays valid until the delivery is confirmed.";
         }
         return "Your " + purpose.name().toLowerCase().replace('_', ' ')
                 + " code is " + code + ". It expires in " + ttlMinutes + " minutes.";

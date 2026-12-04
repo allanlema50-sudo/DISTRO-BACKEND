@@ -57,6 +57,21 @@ class JwtAuthenticationServiceTest {
     }
 
     @Test
+    void acceptsDriverTokenWhenTheDriverBelongsToAManufacturer() {
+        UUID driverId = UUID.randomUUID();
+        UUID organizationId = UUID.randomUUID();
+        stubClaims(driverId, UserRole.DRIVER, organizationId, Organizationtype.MANUFACTURER);
+        stubActiveUser(driverId, UserRole.DRIVER, organizationId, Organizationtype.MANUFACTURER);
+
+        Authentication authentication = authenticationService.authenticateBearer("Bearer token");
+
+        AuthenticatedUser principal = (AuthenticatedUser) authentication.getPrincipal();
+        assertThat(principal.role()).isEqualTo(UserRole.DRIVER);
+        assertThat(principal.organizationId()).isEqualTo(organizationId);
+        assertThat(principal.organizationType()).isEqualTo(Organizationtype.MANUFACTURER);
+    }
+
+    @Test
     void acceptsPlatformPoolDriverTokenWithoutOrganizationClaims() {
         UUID driverId = UUID.randomUUID();
         stubClaims(driverId, UserRole.DRIVER, null, null);

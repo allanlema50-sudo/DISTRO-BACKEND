@@ -25,6 +25,7 @@ public record AdminPaymentActivityItem(
         boolean demo,
         BigDecimal allocatedGross,
         BigDecimal providerFees,
+        String providerFeeStatus,
         BigDecimal commission,
         BigDecimal supplierPayable,
         long settlementCount,
@@ -40,7 +41,7 @@ public record AdminPaymentActivityItem(
                 row.getProviderMode(), row.getStatus(), row.getMethod(), row.getAmount(), row.getCurrency(),
                 row.getProviderReference(), row.getInitiatedAt(), row.getConfirmedAt(), row.getOrganizationId(),
                 row.getOrganizationName(), row.getInitiatorEmail(), row.getContextReference(), row.getDemo(), row.getAllocatedGross(),
-                row.getProviderFees(), row.getCommission(), row.getSupplierPayable(), row.getSettlementCount(),
+                row.getProviderFees(), row.getProviderFeeStatus(), row.getCommission(), row.getSupplierPayable(), row.getSettlementCount(),
                 row.getSettlementStatuses(), row.getRefundCount(), row.getRefundedAmount(), row.getRefundStatuses(),
                 row.getDisputeCount(), row.getOpenDisputeCount());
     }

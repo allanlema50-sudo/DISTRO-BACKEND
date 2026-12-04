@@ -2,6 +2,7 @@ package com.example.distrobackend.service;
 
 import com.example.distrobackend.Domain.entity.*;
 import com.example.distrobackend.Domain.enums.*;
+import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.dto.CreateSettlementBatchRequest;
 import com.example.distrobackend.dto.CreatePayoutBeneficiaryRequest;
 import com.example.distrobackend.dto.SettlementBatchResponse;
@@ -15,6 +16,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -37,8 +39,26 @@ class PaystackSettlementServiceTest {
     @Mock PaymentRefundRepository paymentRefundRepository;
     @Mock PaystackSettlementDispatchStore dispatchStore;
     @Mock PurchaseOrderShipmentRepository purchaseOrderShipmentRepository;
+    @Mock CustomerOrderShareRepository customerOrderShareRepository;
+    @Mock DarajaB2cPayoutProvider darajaB2cPayoutProvider;
     @Mock FinancialLedgerService financialLedgerService;
     @InjectMocks PaystackSettlementService service;
+
+    @Test
+    void superAdminCanFilterFailedDarajaSettlements() {
+        AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), UserRole.SUPER_ADMIN,
+                null, null, Instant.now().plusSeconds(300));
+        when(settlementRepository.findByStatusAndProviderOrderByCreatedAtDescIdDesc(
+                eq(SupplierSettlementStatus.FAILED), eq(PaymentProvider.DARAJA),
+                org.mockito.ArgumentMatchers.any())).thenReturn(
+                org.springframework.data.domain.Page.empty());
+
+        service.listSettlements(admin, SupplierSettlementStatus.FAILED, PaymentProvider.DARAJA,
+                org.springframework.data.domain.PageRequest.of(0, 20));
+
+        verify(settlementRepository).findByStatusAndProviderOrderByCreatedAtDescIdDesc(SupplierSettlementStatus.FAILED,
+                PaymentProvider.DARAJA, org.springframework.data.domain.PageRequest.of(0, 20));
+    }
 
     @Test
     void createsBatchOnlyFromPendingSettlementsWithActiveBeneficiary() {
@@ -74,6 +94,7 @@ class PaystackSettlementServiceTest {
         beneficiary.setId(UUID.randomUUID());
         beneficiary.setOrganization(supplier);
         beneficiary.setStatus(PayoutBeneficiaryStatus.ACTIVE);
+        beneficiary.setProvider(PaymentProvider.PAYSTACK);
         beneficiary.setProviderMode("TEST");
         when(paystackPaymentService.mode()).thenReturn("TEST");
         when(settlementRepository.findAllById(java.util.List.of(settlementId))).thenReturn(java.util.List.of(settlement));
@@ -83,8 +104,9 @@ class PaystackSettlementServiceTest {
                 .thenReturn(false);
         when(paymentRefundRepository.existsByPayment_IdAndStatusIn(eq(payment.getId()), anyCollection()))
                 .thenReturn(false);
-        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrency(
-                supplierId, PayoutBeneficiaryStatus.ACTIVE, "KES")).thenReturn(Optional.of(beneficiary));
+        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                supplierId, PayoutBeneficiaryStatus.ACTIVE, "KES", PaymentProvider.PAYSTACK, "TEST"))
+                .thenReturn(Optional.of(beneficiary));
         User admin = new User();
         admin.setId(adminId);
         when(userRepository.getReferenceById(adminId)).thenReturn(admin);
@@ -107,6 +129,74 @@ class PaystackSettlementServiceTest {
     }
 
     @Test
+    void createsDarajaBatchForClearedCustomerOrderShareUsingItsCollectionMode() {
+        UUID settlementId = UUID.randomUUID();
+        UUID shareId = UUID.randomUUID();
+        UUID supplierId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+        Organization supplier = new Organization();
+        supplier.setId(supplierId);
+        supplier.setName("Distributor");
+
+        CustomerOrderShare share = new CustomerOrderShare();
+        share.setId(shareId);
+        share.setOrganization(supplier);
+        share.setStatus(CustomerShareStatus.CLEARED);
+        share.setShareType(CustomerShareType.GOODS);
+        share.setAmount(new BigDecimal("97.00"));
+        share.setCurrency("KES");
+        share.setProvider(PaymentProvider.DARAJA);
+        share.setProviderMode("TEST");
+
+        SupplierSettlement settlement = new SupplierSettlement();
+        settlement.setId(settlementId);
+        settlement.setCustomerOrderShare(share);
+        settlement.setSupplierOrganization(supplier);
+        settlement.setStatus(SupplierSettlementStatus.PENDING);
+        settlement.setAmount(new BigDecimal("97.00"));
+        settlement.setCurrency("KES");
+
+        PayoutBeneficiary beneficiary = new PayoutBeneficiary();
+        beneficiary.setId(UUID.randomUUID());
+        beneficiary.setOrganization(supplier);
+        beneficiary.setStatus(PayoutBeneficiaryStatus.ACTIVE);
+        beneficiary.setProvider(PaymentProvider.DARAJA);
+        beneficiary.setProviderMode("TEST");
+        beneficiary.setCurrency("KES");
+
+        when(darajaB2cPayoutProvider.mode()).thenReturn("TEST");
+        when(settlementRepository.findAllById(java.util.List.of(settlementId)))
+                .thenReturn(java.util.List.of(settlement));
+        when(customerOrderShareRepository.findByIdForUpdate(shareId)).thenReturn(Optional.of(share));
+        when(settlementRepository.findByIdForUpdate(settlementId)).thenReturn(Optional.of(settlement));
+        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                supplierId, PayoutBeneficiaryStatus.ACTIVE, "KES", PaymentProvider.DARAJA, "TEST"))
+                .thenReturn(Optional.of(beneficiary));
+        User admin = new User();
+        admin.setId(adminId);
+        when(userRepository.getReferenceById(adminId)).thenReturn(admin);
+        when(batchRepository.saveAndFlush(any(SettlementBatch.class))).thenAnswer(invocation -> {
+            SettlementBatch batch = invocation.getArgument(0);
+            batch.setId(UUID.randomUUID());
+            return batch;
+        });
+        when(settlementRepository.save(any(SupplierSettlement.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        SettlementBatchResponse result = service.createBatch(
+                new AuthenticatedUser(adminId, UserRole.SUPER_ADMIN, null, null, null),
+                new CreateSettlementBatchRequest(java.util.List.of(settlementId), "customer-order payout"));
+
+        assertThat(result.provider()).isEqualTo("DARAJA");
+        assertThat(result.providerMode()).isEqualTo("TEST");
+        assertThat(result.totalAmount()).isEqualByComparingTo("97.00");
+        assertThat(settlement.getBeneficiary()).isSameAs(beneficiary);
+        assertThat(settlement.getProvider()).isEqualTo(PaymentProvider.DARAJA);
+        assertThat(settlement.getProviderMode()).isEqualTo("TEST");
+        assertThat(settlement.getCustomerOrderShare()).isSameAs(share);
+    }
+
+    @Test
     void automaticTestBatchHasExplicitModeAndNoImpersonatedHumanApprover() {
         UUID settlementId = UUID.randomUUID();
         UUID purchaseOrderId = UUID.randomUUID();
@@ -121,6 +211,7 @@ class PaystackSettlementServiceTest {
         beneficiary.setOrganization(settlement.getSupplierOrganization());
         beneficiary.setStatus(PayoutBeneficiaryStatus.ACTIVE);
         beneficiary.setCurrency("KES");
+        beneficiary.setProvider(PaymentProvider.PAYSTACK);
         beneficiary.setProviderMode("TEST");
 
         org.springframework.test.util.ReflectionTestUtils.setField(service, "testAutoSettlementEnabled", true);
@@ -137,9 +228,9 @@ class PaystackSettlementServiceTest {
                 .thenReturn(false);
         when(paymentRefundRepository.existsByPayment_IdAndStatusIn(eq(payment.getId()), anyCollection()))
                 .thenReturn(false);
-        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrency(
-                settlement.getSupplierOrganization().getId(), PayoutBeneficiaryStatus.ACTIVE, "KES"))
-                .thenReturn(Optional.of(beneficiary));
+        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                settlement.getSupplierOrganization().getId(), PayoutBeneficiaryStatus.ACTIVE, "KES",
+                PaymentProvider.PAYSTACK, "TEST")).thenReturn(Optional.of(beneficiary));
         when(batchRepository.saveAndFlush(any(SettlementBatch.class))).thenAnswer(invocation -> {
             SettlementBatch batch = invocation.getArgument(0);
             batch.setId(UUID.randomUUID());
@@ -185,8 +276,9 @@ class PaystackSettlementServiceTest {
         when(paystackPaymentService.resolveBankAccount("0123456789", "68", "KES"))
                 .thenReturn(new PaystackPaymentService.ResolvedBankAccount("Jane Doe", "68", "KES"));
         when(organizationRepository.findByIdForUpdate(organizationId)).thenReturn(Optional.of(organization));
-        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrency(
-                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES")).thenReturn(Optional.empty());
+        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES", PaymentProvider.PAYSTACK, "TEST"))
+                .thenReturn(Optional.empty());
         when(paystackPaymentService.createRecipient(PayoutMethod.BANK_ACCOUNT, "Jane Doe", "0123456789",
                 "68", "KES", null)).thenReturn(new PaystackPaymentService.Recipient("RCP_TEST"));
         when(paystackPaymentService.mode()).thenReturn("TEST");
@@ -237,8 +329,9 @@ class PaystackSettlementServiceTest {
         when(paystackPaymentService.listMobileMoneyDestinations("KES")).thenReturn(java.util.List.of(
                 new PaystackPaymentService.DestinationOption("M-PESA", "MPESA", "KES", "mobile_money", true)));
         when(organizationRepository.findByIdForUpdate(organizationId)).thenReturn(Optional.of(organization));
-        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrency(
-                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES")).thenReturn(Optional.empty());
+        when(beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES", PaymentProvider.PAYSTACK, "TEST"))
+                .thenReturn(Optional.empty());
         when(paystackPaymentService.createRecipient(PayoutMethod.MOBILE_MONEY, "Supplier Name", "254700000001",
                 "MPESA", "KES", null)).thenReturn(new PaystackPaymentService.Recipient("RCP_MPESA"));
         when(paystackPaymentService.mode()).thenReturn("TEST");
@@ -252,6 +345,47 @@ class PaystackSettlementServiceTest {
         assertThat(response.status()).isEqualTo("ACTIVE");
         assertThat(response.bankCode()).isEqualTo("MPESA");
         verify(paystackPaymentService, never()).resolveBankAccount(any(), any(), any());
+    }
+
+    @Test
+    void organizationCanReplaceBeneficiaryWithoutErasingOldDestination() {
+        UUID organizationId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID beneficiaryId = UUID.randomUUID();
+        Organization organization = new Organization();
+        organization.setId(organizationId);
+        User user = new User();
+        user.setId(userId);
+        PayoutBeneficiary current = new PayoutBeneficiary();
+        current.setId(beneficiaryId);
+        current.setOrganization(organization);
+        current.setStatus(PayoutBeneficiaryStatus.ACTIVE);
+        current.setProvider(PaymentProvider.PAYSTACK);
+        current.setProviderMode("TEST");
+        AuthenticatedUser actor = new AuthenticatedUser(
+                userId, UserRole.DISTRIBUTOR_ADMIN, organizationId, null, null);
+        when(beneficiaryRepository.findByIdAndOrganizationForUpdate(beneficiaryId, organizationId))
+                .thenReturn(Optional.of(current));
+        when(organizationRepository.findByIdForUpdate(organizationId)).thenReturn(Optional.of(organization));
+        when(paystackPaymentService.listBankDestinations("KES")).thenReturn(java.util.List.of(
+                new PaystackPaymentService.DestinationOption("Equity Bank", "68", "KES", "bank", true)));
+        when(paystackPaymentService.resolveBankAccount("0123456789", "68", "KES"))
+                .thenReturn(new PaystackPaymentService.ResolvedBankAccount("Jane Doe", "68", "KES"));
+        when(paystackPaymentService.mode()).thenReturn("TEST");
+        when(paystackPaymentService.createRecipient(PayoutMethod.BANK_ACCOUNT, "Jane Doe", "0123456789",
+                "68", "KES", null)).thenReturn(new PaystackPaymentService.Recipient("RCP_REPLACEMENT"));
+        when(userRepository.getReferenceById(userId)).thenReturn(user);
+        when(beneficiaryRepository.save(any(PayoutBeneficiary.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        var replacement = service.replaceOwnBeneficiary(actor, beneficiaryId,
+                new CreatePayoutBeneficiaryRequest("BANK_ACCOUNT", "Jane Doe", "KES",
+                        null, "0123456789", "68", null, true, "PAYSTACK"));
+
+        assertThat(current.getStatus()).isEqualTo(PayoutBeneficiaryStatus.SUSPENDED);
+        assertThat(replacement.providerRecipientCode()).isEqualTo("RCP_REPLACEMENT");
+        assertThat(replacement.status()).isEqualTo("ACTIVE");
+        verify(beneficiaryRepository).saveAndFlush(current);
     }
 
     @Test
@@ -282,8 +416,8 @@ class PaystackSettlementServiceTest {
 
         assertThat(response.status()).isEqualTo("PENDING_REVIEW");
         assertThat(response.reviewNote()).isEqualTo("Submitted for platform review");
-        verify(beneficiaryRepository, never()).findByOrganization_IdAndStatusAndCurrency(
-                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES");
+        verify(beneficiaryRepository, never()).findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                organizationId, PayoutBeneficiaryStatus.ACTIVE, "KES", PaymentProvider.PAYSTACK, "TEST");
     }
 
     @Test
@@ -450,6 +584,10 @@ class PaystackSettlementServiceTest {
         replacement.setOrganization(supplier);
         replacement.setCurrency("KES");
         replacement.setStatus(PayoutBeneficiaryStatus.ACTIVE);
+        replacement.setProvider(PaymentProvider.PAYSTACK);
+        replacement.setProviderMode("TEST");
+        settlement.setProvider(PaymentProvider.PAYSTACK);
+        settlement.setProviderMode("TEST");
         when(settlementRepository.findById(settlementId)).thenReturn(Optional.of(settlement));
         when(checkoutPaymentRepository.findByIdForUpdate(paymentId)).thenReturn(Optional.of(payment));
         when(settlementRepository.findByIdForUpdate(settlementId)).thenReturn(Optional.of(settlement));

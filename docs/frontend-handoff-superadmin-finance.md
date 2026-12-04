@@ -31,6 +31,12 @@ confirmation dialogs before money-moving or irreversible administrative
 actions; show organization, amount, currency, recipient mask, mode, and stable
 reference in the dialog.
 
+For fee presentation, the seller bears platform commission (effective-dated
+Super Admin rule, otherwise 3% general fallback). LogiFlow bears provider
+costs. Record/display only fees actually reported by the provider; do not
+estimate them or configure a provider-fee percentage. Provider costs must not
+reduce seller payable. A missing provider-reported fee is “Not reported.”
+
 ## Unified payment activity feed
 
 Use the implemented unified, read-only API rather than combining browser-side
@@ -51,6 +57,9 @@ tie-breaker. `search` is limited to 120 characters. The response is a Spring
 Rows identify `transactionType` (`CUSTOMER_ORDER` or
 `MARKETPLACE_CHECKOUT`) and include payment state, provider/mode, amount and
 currency, reference, initiating user, organization/context, and demo state.
+All rows include `providerFees` and `providerFeeStatus`; display “Not reported”
+when status is `NOT_REPORTED`. Do not treat a missing provider-reported fee as
+an estimated or configured cost.
 Marketplace rows additionally include allocation totals, settlement states,
 refund amounts/states, and dispute counts. This is LogiFlow's stored view; it
 does not query Paystack or a bank statement. Refresh after actions; no live
@@ -79,7 +88,7 @@ settlement eligibility calculations in the UI.
 | Ledger journal list/detail | `GET /api/v1/admin/financial/ledger/journals`, `GET /api/v1/admin/financial/ledger/journals/{journalId}` |
 | Commission rules | `GET/POST /api/v1/admin/financial/commission-rules`, `POST /api/v1/admin/financial/commission-rules/{ruleId}/deactivate` |
 | Beneficiary list/review | `GET /api/v1/admin/financial/beneficiaries`, `PATCH /api/v1/admin/financial/beneficiaries/{beneficiaryId}/review` |
-| Supplier settlements | `GET /api/v1/admin/financial/settlements?status=<status>` |
+| Supplier settlements | `GET /api/v1/admin/financial/settlements?status=<status>&provider=<PAYSTACK|DARAJA>` |
 | Payout attempt history | `GET /api/v1/admin/financial/settlements/{settlementId}/attempts` |
 | Settlement batches | `GET/POST /api/v1/admin/financial/settlement-batches` |
 | Approve/execute a manual batch | `POST /api/v1/admin/financial/settlement-batches/{batchId}/approve`, `POST /api/v1/admin/financial/settlement-batches/{batchId}/execute` |
@@ -97,6 +106,24 @@ the other Spring `Page` endpoints use zero-based `page` and `size`. The
 provider-matching and internal-reconciliation reports have a maximum 31-day
 window and page-size limits described by their APIs; keep the two reports
 visibly separate because they answer different questions.
+
+For a Daraja B2C payout investigation, filter settlements with
+`status=FAILED&provider=DARAJA` to find conclusive failures, or
+`status=PROCESSING&provider=DARAJA` and inspect each attempt-history response
+for `OUTCOME_UNKNOWN`. The settlement row includes provider, provider mode,
+failure reason, recipient beneficiary ID/mask in the related detail, and source
+identity; the attempt endpoint includes status, reference, timestamps, and
+failure reason. Keep the `provider=DARAJA` filter visible so an operator can
+distinguish B2C payouts from Paystack transfers.
+
+For a conclusive `FAILED` Daraja settlement, show **Retry payout** only after
+the operator has reviewed the prior attempt. `POST
+/api/v1/admin/financial/settlements/{settlementId}/retry` creates a new
+attempt/reference; show a confirmation with amount, currency, TEST/LIVE mode,
+and masked destination first. If the previous attempt is `OUTCOME_UNKNOWN`,
+do not show Retry. Resolve it through the evidence workflow below first. After
+a retry, refresh the settlement, attempt history, and batch. The action sends
+a new payout; it is not merely a status refresh.
 
 ## Recommended screen structure and behavior
 
@@ -150,18 +177,81 @@ refresh after a conflict or ambiguous timeout before offering another action.
 
 Show each settlement's organization, amount, currency, status, beneficiary,
 provider mode, eligibility/blocking explanation from server errors, and payout
-attempt history. The configured delivery hold is for distributor-to-
-manufacturer supplier settlement and begins after the distributor confirms
-shipment receipt; do not start the clock at checkout or shipment dispatch.
+attempt history, plus `sourceType` and `sourceId`. `CUSTOMER_ORDER_SHARE` is a
+customer-to-distributor goods/delivery share released after delivery and the
+customer inspection window with no open issue. `PURCHASE_ORDER_ALLOCATION` is a
+distributor-to-manufacturer allocation released after receipt and the configured
+post-receipt hold. Do not use the manufacturer receipt timer for customer-order
+shares; show the source-specific explanation returned by the backend.
 
 Manual LIVE/TEST batches have create → approve → execute actions. Never execute
-automatically on page load. For the configured TEST automatic settlement path,
+automatically on page load. The batch response's provider and providerMode are
+authoritative: Paystack batches use Paystack Transfers, while Daraja batches use
+B2C to a Safaricom mobile destination. For the configured TEST automatic settlement path,
 show its `TEST_AUTOMATIC` execution label and explain that it is a Paystack
 sandbox transfer. A `PROCESSING` or ambiguous attempt is unresolved; do not
 offer a second transfer under a new reference. Retry only after a conclusive
 failure/reversal and refresh batch/settlement state after any action. The
 attempt-history endpoint is essential when older and newer transfer attempts
 receive callbacks out of order.
+
+Paystack transfer attempts can be reconciled by their stored reference. A Daraja
+B2C attempt with a timeout or missing callback remains `OUTCOME_UNKNOWN`; do not
+expose a retry action or label it failed. The backend must not submit another
+B2C transfer until Safaricom confirms the prior attempt's outcome. Keep TEST/LIVE
+mode visible on the settlement and every attempt, independently of current
+server configuration.
+
+For a missing Daraja result callback, do not infer failure from elapsed time or
+the timeout callback. Check Safaricom transaction-status/statement evidence,
+then use `POST /api/v1/admin/financial/settlements/{settlementId}/attempts/{attemptId}/resolve-daraja`.
+Require `CONFIRMED_PAID` plus the Safaricom receipt/reference, or
+`CONFIRMED_NOT_PAID` plus an evidence reference and an explicit attestation that
+no funds moved. The request also requires an operator note. Explain that this
+is evidence-based manual reconciliation, not an automatic provider query; the
+action is restricted to Super Admin and audited.
+
+The operator screen must include a dedicated **Unknown Daraja payout** state,
+not a generic failure badge. Show settlement and attempt references, amount,
+currency, recipient mask, provider mode, submitted time, and callback/timeout
+information. Never show the unmasked phone number or security credential. The
+detail view should explain: **“The provider may have completed this payout, but
+LogiFlow has not received a conclusive result. Do not retry until evidence is
+checked.”** Disable batch execution/retry and beneficiary reassignment while
+the attempt is unresolved.
+
+Resolution dialog UX:
+
+1. Require the operator to choose **Confirmed paid** or **Confirmed not paid**.
+2. Require an evidence reference and a meaningful operator note for either
+   choice. For **Confirmed not paid**, require an additional unchecked
+   confirmation: **“I verified that no funds moved for this attempt.”**
+3. Show a final confirmation with settlement amount, currency, masked
+   destination, attempt reference, mode, and selected outcome. Warn that the
+   action is audited and changes the ledger/settlement state.
+4. Disable duplicate submission. On timeout, reload the attempt before doing
+   anything else. On success, refresh the attempt, settlement, batch, and
+   ledger activity. Never offer a new payout solely because the admin UI timed
+   out.
+
+The request body is:
+
+```json
+{
+  "outcome": "CONFIRMED_PAID",
+  "evidenceReference": "<Safaricom receipt or transaction reference>",
+  "note": "Verified against the Daraja transaction evidence",
+  "confirmedNoFundsMoved": false
+}
+```
+
+For `CONFIRMED_NOT_PAID`, set `confirmedNoFundsMoved: true` only after checking
+provider evidence. This is an audited resolution, not an automatic status
+query. Once resolved as not paid, the settlement becomes `FAILED` and can then
+be retried using the separate retry action (which creates a fresh attempt
+reference). On `409`, refresh the attempt and settlement; on `403`, keep the
+action hidden or disabled for non-Super-Admin users; on timeout, re-fetch
+before any second submission.
 
 For batch creation, show selectable eligible settlements with organization,
 amount, currency, destination mask, and current status. Require explicit

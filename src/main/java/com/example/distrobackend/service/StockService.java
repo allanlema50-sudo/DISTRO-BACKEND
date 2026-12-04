@@ -53,6 +53,7 @@ public class StockService {
     private final RestockRequestRepository restockRequestRepository;
     private final WarehouseRepository warehouseRepository;
     private final ProductAuthorizationService productAuthorizationService;
+    private final PayoutDestinationEligibilityService payoutEligibilityService;
 
     @Transactional(readOnly = true)
     public Page<StockItemResponse> list(AuthenticatedUser user, Pageable pageable) {
@@ -310,6 +311,7 @@ public class StockService {
             throw new ApiException(ErrorCode.ACCESS_DENIED,
                     "Only distributors can create offers");
         }
+        payoutEligibilityService.requireAnyEnabledDestination(distributor.getId());
 
         StockItem source = stockItemRepository.findById(request.sourceStockItemId())
                 .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.STOCK_ITEM_NOT_FOUND));
@@ -381,6 +383,9 @@ public class StockService {
         if (request.active() != null && request.active() && !warehouse.isActive()) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "An offer cannot be activated while its warehouse is inactive");
+        }
+        if (request.active() != null && request.active()) {
+            payoutEligibilityService.requireAnyEnabledDestination(distributor.getId());
         }
         if (request.sellingPrice() != null) offer.setUnitPrice(request.sellingPrice());
         if (request.reorderThreshold() != null) offer.setReorderThreshold(request.reorderThreshold());

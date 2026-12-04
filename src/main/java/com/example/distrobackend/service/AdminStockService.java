@@ -38,6 +38,7 @@ public class AdminStockService {
     private final OrganizationRepository organizationRepository;
     private final UserRepository userRepository;
     private final WarehouseRepository warehouseRepository;
+    private final PayoutDestinationEligibilityService payoutDestinationEligibilityService;
 
     @Transactional(readOnly = true)
     public Page<StockItemResponse> list(AuthenticatedUser actor, UUID organizationId,
@@ -95,6 +96,11 @@ public class AdminStockService {
         }
         StockItem item = stockItemRepository.findByIdForUpdate(inventoryId)
                 .orElseThrow(() -> new ApiException(ErrorCode.STOCK_ITEM_NOT_FOUND));
+        if (Boolean.TRUE.equals(request.active())
+                && item.getSourceStockItem() != null
+                && item.getOrganization() != null) {
+            payoutDestinationEligibilityService.requireAnyEnabledDestination(item.getOrganization().getId());
+        }
         if (Boolean.TRUE.equals(request.active())
                 && item.getSourceStockItem() != null
                 && item.getWarehouse() != null

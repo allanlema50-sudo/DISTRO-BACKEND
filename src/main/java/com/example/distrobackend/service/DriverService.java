@@ -56,7 +56,6 @@ public class DriverService {
     private final RefreshTokenService refreshTokenService;
     private final TripRepository tripRepository;
     private final PasswordEncoder passwordEncoder;
-    private final OtpService otpService;
     private final DriverLoginEmailService driverLoginEmailService;
     private final ActivityAuditService activityAuditService;
 

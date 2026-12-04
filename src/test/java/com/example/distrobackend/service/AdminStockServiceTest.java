@@ -43,6 +43,9 @@ class AdminStockServiceTest {
     @Mock
     private WarehouseRepository warehouseRepository;
 
+    @org.mockito.Mock
+    private PayoutDestinationEligibilityService payoutDestinationEligibilityService;
+
     @Test
     void platformAdminCannotActivateOfferInInactiveWarehouse() {
         UUID inventoryId = UUID.randomUUID();
@@ -66,7 +69,7 @@ class AdminStockServiceTest {
 
         AdminStockService service = new AdminStockService(
                 stockItemRepository, stockMovementRepository, organizationRepository,
-                userRepository, warehouseRepository);
+                userRepository, warehouseRepository, payoutDestinationEligibilityService);
         AuthenticatedUser admin = new AuthenticatedUser(
                 UUID.randomUUID(), UserRole.SUPER_ADMIN, null, null,
                 Instant.now().plusSeconds(300));

@@ -10,5 +10,8 @@ public record CheckoutResponse(UUID id, String checkoutReference, String status,
                        java.time.OffsetDateTime updatedAt, boolean terminal, boolean retryAllowed, String userMessage) {}
  public record SupplierOrder(UUID purchaseOrderId, String purchaseOrderNumber, UUID supplierOrganizationId, String supplierOrganizationName, UUID destinationWarehouseId, String status, BigDecimal totalAmount, String currency, List<Item> items) {}
  public record Item(UUID productId, String productName, String sku, String imageUrl, int quantity, BigDecimal unitPrice, BigDecimal lineTotal) {}
- public record Allocation(UUID id, UUID purchaseOrderId, UUID supplierOrganizationId, String supplierOrganizationName, BigDecimal grossAmount, BigDecimal providerFee, BigDecimal commission, BigDecimal supplierAmount, String currency, boolean demo, String settlementStatus, String settlementNote) {}
+ public record Allocation(UUID id, UUID purchaseOrderId, UUID supplierOrganizationId, String supplierOrganizationName,
+                          BigDecimal grossAmount, BigDecimal providerFee, String providerFeeStatus,
+                          BigDecimal commission, BigDecimal supplierAmount, String currency, boolean demo,
+                          String providerMode, String settlementStatus, String settlementNote) {}
 }

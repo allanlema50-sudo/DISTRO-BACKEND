@@ -2,6 +2,7 @@ package com.example.distrobackend.repository;
 
 import com.example.distrobackend.Domain.entity.PayoutBeneficiary;
 import com.example.distrobackend.Domain.enums.PayoutBeneficiaryStatus;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -18,6 +19,9 @@ public interface PayoutBeneficiaryRepository extends JpaRepository<PayoutBenefic
     Optional<PayoutBeneficiary> findByOrganization_IdAndStatusAndCurrency(UUID organizationId,
                                                                             PayoutBeneficiaryStatus status,
                                                                             String currency);
+    Optional<PayoutBeneficiary> findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+            UUID organizationId, PayoutBeneficiaryStatus status, String currency,
+            PaymentProvider provider, String providerMode);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from PayoutBeneficiary b where b.id = :id and b.organization.id = :organizationId")
     Optional<PayoutBeneficiary> findByIdAndOrganizationForUpdate(@Param("id") UUID id,

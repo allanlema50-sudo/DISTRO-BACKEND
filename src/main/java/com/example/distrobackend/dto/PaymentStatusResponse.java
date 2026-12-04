@@ -14,5 +14,7 @@ public record PaymentStatusResponse(
         String provider,
         String paymentReference,
         String authorizationUrl,
-        String providerMode
+        String providerMode,
+        BigDecimal providerFeeAmount,
+        String providerFeeStatus
 ) {}

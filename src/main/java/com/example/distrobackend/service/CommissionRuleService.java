@@ -41,7 +41,7 @@ public class CommissionRuleService {
     @PersistenceContext
     private EntityManager entityManager;
 
-    @Value("${logiflow.commission.default-percent:5.00}")
+    @Value("${logiflow.commission.default-percent:3.00}")
     private BigDecimal defaultRatePercent;
 
     @PostConstruct
@@ -50,6 +50,10 @@ public class CommissionRuleService {
                 || defaultRatePercent.compareTo(BigDecimal.valueOf(100)) > 0) {
             throw new IllegalStateException("LOGIFLOW_DEFAULT_COMMISSION_PERCENT must be between 0 and 100");
         }
+    }
+
+    public BigDecimal defaultRatePercent() {
+        return defaultRatePercent;
     }
 
     @Transactional(readOnly = true)
@@ -168,16 +172,15 @@ public class CommissionRuleService {
             if (gross == null || providerFee == null || gross.signum() <= 0 || providerFee.signum() < 0) {
                 throw new ApiException(ErrorCode.BAD_REQUEST, "Payment amounts must be valid positive values");
             }
-            BigDecimal maximumCommission = gross.subtract(providerFee).setScale(2, RoundingMode.HALF_UP);
-            if (maximumCommission.signum() < 0) {
-                throw new ApiException(ErrorCode.CONFLICT, "Provider fees exceed the payment amount");
-            }
+            BigDecimal maximumCommission = gross.setScale(2, RoundingMode.HALF_UP);
             BigDecimal calculatedCommission = gross.multiply(ratePercent)
                     .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
                     .add(fixedFee)
                     .setScale(2, RoundingMode.HALF_UP);
             BigDecimal commission = calculatedCommission.min(maximumCommission);
-            BigDecimal payable = gross.subtract(providerFee).subtract(commission).setScale(2, RoundingMode.HALF_UP);
+            // Provider fees are LogiFlow's operating cost, not another deduction
+            // from the organization's agreed gross share.
+            BigDecimal payable = gross.subtract(commission).setScale(2, RoundingMode.HALF_UP);
             return new FinancialLedgerService.FinancialBreakdown(gross, providerFee, commission, payable, currency, ruleId);
         }
     }

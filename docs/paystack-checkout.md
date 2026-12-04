@@ -20,7 +20,7 @@ PAYSTACK_SECRET_KEY=sk_test_...
 # Optional if Paystack has not issued a webhook signing secret for this mode.
 # When configured, use the mode-matched whsec_... value.
 PAYSTACK_WEBHOOK_SECRET=
-PAYSTACK_CALLBACK_URL=https://your-frontend.example/payments/paystack/complete
+PAYSTACK_CALLBACK_URL=https://logiflow-blush-eta.vercel.app/payments/paystack/complete
 PAYSTACK_RECONCILIATION_SCAN_MS=60000
 PAYSTACK_CUSTOMER_ORDER_REVIEW_AFTER_HOURS=24
 PAYSTACK_SETTLEMENT_RECONCILIATION_SCAN_MS=60000
@@ -171,6 +171,25 @@ Paystack account supports the channels and currency needed by LogiFlow, and
 complete the provider's business/KYC review before using live keys.
 
 ## Supplier settlement flow
+
+The shared organization settlement model has two source types. Centralized
+manufacturer checkout creates settlements from purchase-order allocations;
+customer-to-distributor reconciliation creates one settlement for each
+organization-owned customer-order share after delivery/inspection release.
+Both use the same beneficiary, batch, payout-attempt, mode marker, and payout
+journal lifecycle. Settlement responses include `sourceType` and `sourceId` so
+clients can distinguish those journeys. Customer-order shares do not use the
+purchase-order shipment-receipt hold; they become eligible only after the
+customer-order inspection window expires without an open issue.
+
+Paystack TEST automatic settlement can process eligible Paystack TEST-funded
+settlements from either source. Daraja B2C settlements use an active Daraja
+mobile-money beneficiary and a manually reviewed batch. If a Daraja payout
+callback is missing or the request times out, its attempt remains
+`OUTCOME_UNKNOWN`; the system must not retry it until Safaricom's provider-side
+status query confirms a conclusive result. Paystack TEST and Daraja sandbox
+success are provider test outcomes, not proof that real money reached a bank or
+mobile wallet.
 
 Transfers are independently disabled by default. Enabling collection does not
 enable payouts. After Paystack approves transfers, set

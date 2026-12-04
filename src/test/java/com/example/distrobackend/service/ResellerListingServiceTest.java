@@ -30,6 +30,7 @@ class ResellerListingServiceTest {
  @Mock CheckoutPaymentRepository payments;
  @Mock PurchaseOrderShipmentRepository receipts;
  @Mock ProductImageRepository productImages;
+ @Mock PayoutDestinationEligibilityService payoutDestinationEligibilityService;
  @InjectMocks ResellerListingService service;
 
  @Test void unpaidPurchaseCannotCreateListing() {

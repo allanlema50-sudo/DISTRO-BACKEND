@@ -1,5 +1,7 @@
 package com.example.distrobackend.Domain.entity;
 
+import com.example.distrobackend.Domain.enums.PaymentProvider;
+
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -42,6 +44,13 @@ public class LedgerJournal {
 
     @Column(name = "provider_reference", length = 120)
     private String providerReference;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "provider", length = 20)
+    private PaymentProvider provider;
+
+    @Column(name = "provider_mode", length = 8)
+    private String providerMode;
 
     @Column(name = "currency", nullable = false, length = 3)
     private String currency;

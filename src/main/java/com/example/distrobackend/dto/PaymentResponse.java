@@ -23,7 +23,9 @@ public record PaymentResponse(
         String failureReason,
         String providerMode,
         String paymentReference,
-        String authorizationUrl
+        String authorizationUrl,
+        BigDecimal providerFeeAmount,
+        String providerFeeStatus
 ) {
     public static PaymentResponse from(Payment payment) {
         return com.example.distrobackend.mapper.PaymentMapper.toResponse(payment);

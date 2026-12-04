@@ -48,8 +48,12 @@ public class PayoutBeneficiary {
     @Column(name = "bank_code", length = 30)
     private String bankCode;
 
-    @Column(name = "provider_recipient_code", nullable = false, unique = true, length = 100)
+    @Column(name = "provider_recipient_code", unique = true, length = 100)
     private String providerRecipientCode;
+
+    /** AES-GCM ciphertext for Daraja B2C phone destinations; never returned to clients. */
+    @Column(name = "encrypted_destination", columnDefinition = "TEXT")
+    private String encryptedDestination;
 
     /** Paystack environment in which the recipient code was created. */
     @Column(name = "provider_mode", length = 8)

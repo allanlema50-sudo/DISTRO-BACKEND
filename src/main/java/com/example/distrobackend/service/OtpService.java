@@ -12,7 +12,6 @@ import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.dto.DeliveryOtpResponse;
 import com.example.distrobackend.integration.notification.EmailProviderClient;
 import com.example.distrobackend.repository.OtpVerificationRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,18 +27,31 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class OtpService {
 
-    @Autowired(required = false)
-    private EmailProviderClient emailProviderClient;
+    private final EmailProviderClient emailProviderClient;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final OtpVerificationRepository repository;
     private final PasswordEncoder passwordEncoder;
     private final OtpSender otpSender;
+
+    @Autowired
+    public OtpService(OtpVerificationRepository repository, PasswordEncoder passwordEncoder,
+                       OtpSender otpSender, EmailProviderClient emailProviderClient) {
+        this.repository = repository;
+        this.passwordEncoder = passwordEncoder;
+        this.otpSender = otpSender;
+        this.emailProviderClient = emailProviderClient;
+    }
+
+    /** Compatibility constructor for isolated OTP unit tests. */
+    public OtpService(OtpVerificationRepository repository, PasswordEncoder passwordEncoder,
+                      OtpSender otpSender) {
+        this(repository, passwordEncoder, otpSender, null);
+    }
 
     @Value("${app.otp.ttl-minutes:5}")
     private long ttlMinutes;

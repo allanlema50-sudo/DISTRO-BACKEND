@@ -11,12 +11,12 @@ import com.example.distrobackend.dto.CustomerWalletResponse;
 import com.example.distrobackend.repository.OrderRepository;
 import com.example.distrobackend.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashSet;
 import java.util.UUID;
 
 /**
@@ -30,9 +30,7 @@ public class CustomerPaymentWalletService {
     private final FinancialLedgerService financialLedgerService;
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
-
-    @Value("${customer.order.platform-fee-percent:3.00}")
-    private BigDecimal feeRatePercent;
+    private final CommissionRuleService commissionRuleService;
 
     @Transactional
     public CustomerWalletResponse settleAndSummarize(UUID organizationId) {
@@ -59,11 +57,13 @@ public class CustomerPaymentWalletService {
             }
             Order order = payment.getOrder();
             BigDecimal goods = scale(order.getSubtotalAmount() != null ? order.getSubtotalAmount() : payment.getAmount());
-            BigDecimal delivery = scale(order.getDeliveryFee() != null ? order.getDeliveryFee() : BigDecimal.ZERO);
-            if (goods == null || goods.signum() < 0) {
+            if (goods == null || goods.signum() <= 0) {
                 continue;
             }
-            BigDecimal fee = CustomerOrderShareMath.split(goods, delivery, feeRatePercent, 2).fee();
+            CommissionRuleService.CommissionDecision decision = commissionRuleService.resolve(
+                    order.getOrganization().getType(), capture.getCurrency(),
+                    payment.getConfirmedAt() == null ? order.getCreatedAt() : payment.getConfirmedAt());
+            BigDecimal fee = decision.calculate(goods, BigDecimal.ZERO).commission();
             BigDecimal credited = payableCredit(capture);
             if (fee.compareTo(credited) > 0) {
                 fee = credited;
@@ -72,9 +72,11 @@ public class CustomerPaymentWalletService {
                 continue;
             }
             financialLedgerService.settleGoodsFeeFromPayable(
-                    payment.getId(), beneficiary, fee, capture.getCurrency());
+                    payment.getId(), beneficiary, fee, capture.getCurrency(),
+                    capture.getProvider(), capture.getProviderMode(), capture.isSimulated());
             if (order.getPlatformFeeAmount() == null) {
-                order.setPlatformFeeRatePercent(feeRatePercent);
+                order.setPlatformFeeRatePercent(decision.ratePercent());
+                order.setPlatformFeeRuleId(decision.ruleId());
                 order.setPlatformFeeAmount(fee);
                 orderRepository.save(order);
             }
@@ -86,6 +88,7 @@ public class CustomerPaymentWalletService {
         BigDecimal collected = BigDecimal.ZERO;
         BigDecimal platformFee = BigDecimal.ZERO;
         String currency = "KES";
+        java.util.Set<String> providerModes = new LinkedHashSet<>();
         for (LedgerJournal capture : financialLedgerService.customerPaymentCaptures()) {
             Organization beneficiary = payableBeneficiary(capture);
             if (beneficiary == null) {
@@ -97,6 +100,7 @@ public class CustomerPaymentWalletService {
             if (capture.getCurrency() != null) {
                 currency = capture.getCurrency();
             }
+            providerModes.add(capture.getProviderMode() == null ? "UNKNOWN" : capture.getProviderMode());
             collected = collected.add(amount(capture, LedgerAccountType.ORGANIZATION_PAYABLE, LedgerEntryDirection.CREDIT));
         }
         for (LedgerJournal cleared : financialLedgerService.customerShareClearances()) {
@@ -123,7 +127,8 @@ public class CustomerPaymentWalletService {
         if (distributorPayable.signum() < 0) {
             distributorPayable = BigDecimal.ZERO;
         }
-        return new CustomerWalletResponse(currency, collected, platformFee, distributorPayable);
+        return new CustomerWalletResponse(currency, collected, platformFee, distributorPayable,
+                providerModes.stream().sorted().toList());
     }
 
     private static Organization payableBeneficiary(LedgerJournal journal) {

@@ -12,6 +12,8 @@ public record LedgerJournalResponse(
         UUID sourceId,
         String eventType,
         String providerReference,
+        String provider,
+        String providerMode,
         String currency,
         String description,
         boolean simulated,
@@ -20,7 +22,9 @@ public record LedgerJournalResponse(
 ) {
     public static LedgerJournalResponse from(LedgerJournal journal) {
         return new LedgerJournalResponse(journal.getId(), journal.getSourceType(), journal.getSourceId(),
-                journal.getEventType(), journal.getProviderReference(), journal.getCurrency(),
+                journal.getEventType(), journal.getProviderReference(),
+                journal.getProvider() == null ? null : journal.getProvider().name(), journal.getProviderMode(),
+                journal.getCurrency(),
                 journal.getDescription(), journal.isSimulated(),
                 journal.getCreatedAt(), journal.getEntries().stream().map(LedgerEntryResponse::from).toList());
     }

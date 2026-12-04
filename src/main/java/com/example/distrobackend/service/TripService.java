@@ -13,7 +13,7 @@ import com.example.distrobackend.integration.notification.EmailProviderClient;
 import lombok.extern.slf4j.Slf4j;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;
@@ -53,14 +53,11 @@ public class TripService {
     private final ActivityAuditService activityAuditService;
     private final RoutePlanningService routePlanningService;
 
-    @Autowired(required = false)
-    private CustomerOrderReconciliationService customerOrderReconciliationService;
+    private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
-    @Autowired(required = false)
-    private NotificationService notificationService;
+    private final ObjectProvider<NotificationService> notificationServiceProvider;
 
-    @Autowired(required = false)
-    private TripStopRepository tripStopRepository;
+    private final ObjectProvider<TripStopRepository> tripStopRepositoryProvider;
 
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
@@ -422,6 +419,7 @@ public class TripService {
     }
 
     private void notifySuperAdminsOfHire(Trip trip, User rider) {
+        NotificationService notificationService = optionalNotificationService();
         if (notificationService == null) {
             return;
         }
@@ -1298,6 +1296,13 @@ public class TripService {
                 && !(latitude == 0d && longitude == 0d);
     }
 
+    private static void requireTripPin(Double latitude, Double longitude, String label) {
+        if (latitude == null || longitude == null || (latitude == 0d && longitude == 0d)) {
+            throw new ApiException(ErrorCode.BAD_REQUEST,
+                    label + " needs a map pin before this shipment can go on a trip.");
+        }
+    }
+
     /**
      * Completes the manufacturer stop when the distributor records receipt
      * before the driver enters the delivery code.
@@ -1519,6 +1524,7 @@ public class TripService {
      */
     @Transactional
     public void reissueDeliveryCode(UUID stopId) {
+        TripStopRepository tripStopRepository = optionalTripStopRepository();
         if (tripStopRepository == null) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR, "Delivery codes cannot be reissued");
         }
@@ -1565,6 +1571,7 @@ public class TripService {
         }
         group.setStatus(ManufacturerShipmentStatus.DELIVERED);
         purchaseOrderShipmentGroupRepository.save(group);
+        NotificationService notificationService = optionalNotificationService();
         if (notificationService != null && group.getManufacturerOrganization() != null) {
             String number = group.getShipments().stream()
                     .map(PurchaseOrderShipment::getPurchaseOrder)
@@ -1617,15 +1624,16 @@ public class TripService {
         trip.setEstimatedDurationSeconds(route.durationSeconds());
     }
 
-    private static boolean missingPin(Double latitude, Double longitude) {
-        return latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0);
+    private NotificationService optionalNotificationService() {
+        return notificationServiceProvider == null ? null : notificationServiceProvider.getIfAvailable();
     }
 
-    private static void requireTripPin(Double latitude, Double longitude, String label) {
-        if (latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0)) {
-            throw new ApiException(ErrorCode.BAD_REQUEST,
-                    label + " needs a map pin before this shipment can go on a trip.");
-        }
+    private TripStopRepository optionalTripStopRepository() {
+        return tripStopRepositoryProvider == null ? null : tripStopRepositoryProvider.getIfAvailable();
+    }
+
+    private static boolean missingPin(Double latitude, Double longitude) {
+        return latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0);
     }
 
     private static boolean isAllowedTransition(TripStatus current, TripStatus requested) {

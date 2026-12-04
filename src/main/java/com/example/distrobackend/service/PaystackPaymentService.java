@@ -230,7 +230,8 @@ public class PaystackPaymentService {
                     data.path("currency").asString(null), data.path("gateway_response").asString(null),
                     data.path("transfer_code").asString(null), disputeId,
                     data.path("resolution").asString(null), dueAt,
-                    transactionReference.isBlank() ? reference : transactionReference);
+                    transactionReference.isBlank() ? reference : transactionReference,
+                    parseMinorField(data, "fees"));
         } catch (JacksonException ex) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "Paystack webhook body is not valid JSON");
         }
@@ -250,6 +251,13 @@ public class PaystackPaymentService {
             }
         }
         throw new ApiException(ErrorCode.BAD_REQUEST, "Paystack webhook amount must be an integer minor-unit value");
+    }
+
+    private static Long parseMinorField(JsonNode data, String fieldName) {
+        JsonNode field = data.path(fieldName);
+        if (!field.isIntegralNumber() || !field.canConvertToLong()) return null;
+        long amount = field.longValue();
+        return amount < 0 ? null : amount;
     }
 
     public Verification verifyTransaction(String reference) {
@@ -285,7 +293,8 @@ public class PaystackPaymentService {
             }
             Long amount = data.path("amount").canConvertToLong() ? data.path("amount").longValue() : null;
             String verifiedCurrency = data.path("currency").asString(null);
-            return new Verification(verifiedReference, status, amount, verifiedCurrency);
+            Long fees = data.path("fees").canConvertToLong() ? data.path("fees").longValue() : null;
+            return new Verification(verifiedReference, status, amount, verifiedCurrency, fees);
         } catch (JacksonException ex) {
             throw new ProviderOutcomeUnknownException("Paystack returned invalid verification data", ex);
         }
@@ -760,15 +769,28 @@ public class PaystackPaymentService {
     public record Webhook(String event, String reference, String status, Long amountMinor,
                            String currency, String gatewayResponse, String transferCode,
                            String disputeId, String disputeResolution, java.time.OffsetDateTime disputeDueAt,
-                           String transactionReference) {
+                           String transactionReference, Long feesMinor) {
+        public Webhook(String event, String reference, String status, Long amountMinor,
+                       String currency, String gatewayResponse, String transferCode,
+                       String disputeId, String disputeResolution, java.time.OffsetDateTime disputeDueAt,
+                       String transactionReference) {
+            this(event, reference, status, amountMinor, currency, gatewayResponse, transferCode,
+                    disputeId, disputeResolution, disputeDueAt, transactionReference, null);
+        }
+
         public Webhook(String event, String reference, String status, Long amountMinor,
                        String currency, String gatewayResponse, String transferCode) {
             this(event, reference, status, amountMinor, currency, gatewayResponse, transferCode,
-                    null, null, null, reference);
+                    null, null, null, reference, null);
         }
     }
 
-    public record Verification(String reference, String status, Long amountMinor, String currency) {}
+    public record Verification(String reference, String status, Long amountMinor, String currency,
+                               Long feesMinor) {
+        public Verification(String reference, String status, Long amountMinor, String currency) {
+            this(reference, status, amountMinor, currency, null);
+        }
+    }
 
     public static class ProviderOutcomeUnknownException extends RuntimeException {
         public ProviderOutcomeUnknownException(String message, Throwable cause) {

@@ -65,6 +65,7 @@ public class CheckoutPaymentAttemptStore {
         payment.setDemo(demo);
         payment.setDemoLabel(demoLabel);
         payment.setProvider(demo ? PaymentProvider.DEMO : null);
+        payment.setProviderMode(demo ? "DEMO" : null);
         payment.setIdempotencyKey(idempotencyKey);
         payment.setProviderReference(demo ? "DEMO-PENDING-" + UUID.randomUUID() : null);
         payment.setInitiatedAt(OffsetDateTime.now());
@@ -89,9 +90,10 @@ public class CheckoutPaymentAttemptStore {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void prepareDaraja(UUID paymentId) {
+    public void prepareDaraja(UUID paymentId, String providerMode) {
         CheckoutPayment payment = requirePayment(paymentId);
         payment.setProvider(PaymentProvider.DARAJA);
+        payment.setProviderMode(providerMode);
         payment.setProviderPayload(Map.of("provider", PaymentProvider.DARAJA.name(), "state", "INITIALIZATION_STARTED"));
         checkoutPaymentRepository.saveAndFlush(payment);
     }

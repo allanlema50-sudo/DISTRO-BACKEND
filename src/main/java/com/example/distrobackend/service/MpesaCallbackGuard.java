@@ -33,6 +33,9 @@ public class MpesaCallbackGuard {
     @Value("${mpesa.callback-ip-allowlist-required:false}")
     private boolean allowlistRequired;
 
+    @Value("${mpesa.mode:TEST}")
+    private String mpesaMode;
+
     @Value("${mpesa.verify-callback:true}")
     private boolean verifyCallback;
 
@@ -104,6 +107,8 @@ public class MpesaCallbackGuard {
     public void verifyIp(String remoteAddress) {
         Set<String> allowed = allowedAddresses();
         if (allowed.isEmpty()) {
+            // Fail closed whenever the operator requires IP filtering. Sandbox
+            // deployments can opt out explicitly with the property set to false.
             if (allowlistRequired) {
                 throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
                         "M-Pesa callback IP allowlist is not configured");

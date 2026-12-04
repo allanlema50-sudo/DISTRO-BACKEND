@@ -32,6 +32,7 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
         boolean getDemo();
         BigDecimal getAllocatedGross();
         BigDecimal getProviderFees();
+        String getProviderFeeStatus();
         BigDecimal getCommission();
         BigDecimal getSupplierPayable();
         long getSettlementCount();
@@ -52,7 +53,8 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
                    o.organization_id AS "organizationId", org.name AS "organizationName",
                    customer.email AS "initiatorEmail",
                    o.order_number AS "contextReference", (p.provider = 'DEMO') AS "demo",
-                   CAST(0 AS numeric) AS "allocatedGross", CAST(0 AS numeric) AS "providerFees",
+                   CAST(0 AS numeric) AS "allocatedGross", COALESCE(p.provider_fee_amount, 0) AS "providerFees",
+                   CASE WHEN p.provider_fee_amount IS NULL THEN 'NOT_REPORTED' ELSE 'PROVIDER_REPORTED' END AS "providerFeeStatus",
                    CAST(0 AS numeric) AS "commission", CAST(0 AS numeric) AS "supplierPayable",
                    CAST(0 AS bigint) AS "settlementCount", CAST(NULL AS varchar) AS "settlementStatuses",
                    CAST(0 AS bigint) AS "refundCount", CAST(0 AS numeric) AS "refundedAmount",
@@ -82,6 +84,7 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
                    c.checkout_reference AS "contextReference", cp.demo AS "demo",
                    COALESCE((SELECT SUM(a.gross_amount) FROM payment_allocations a WHERE a.payment_id = cp.id), 0) AS "allocatedGross",
                    COALESCE((SELECT SUM(a.provider_fee) FROM payment_allocations a WHERE a.payment_id = cp.id), 0) AS "providerFees",
+                   CASE WHEN cp.provider_fee_amount IS NULL THEN 'NOT_REPORTED' ELSE 'PROVIDER_REPORTED' END AS "providerFeeStatus",
                    COALESCE((SELECT SUM(a.commission) FROM payment_allocations a WHERE a.payment_id = cp.id), 0) AS "commission",
                    COALESCE((SELECT SUM(a.supplier_amount) FROM payment_allocations a WHERE a.payment_id = cp.id), 0) AS "supplierPayable",
                    (SELECT COUNT(*) FROM supplier_settlements ss JOIN payment_allocations a ON a.id = ss.payment_allocation_id WHERE a.payment_id = cp.id) AS "settlementCount",

@@ -4,6 +4,7 @@ import com.example.distrobackend.Domain.entity.CustomerOrderShare;
 import com.example.distrobackend.Domain.entity.Order;
 import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.Payment;
+import com.example.distrobackend.Domain.entity.SupplierSettlement;
 import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.DriverApprovalStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
@@ -12,11 +13,14 @@ import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareType;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
+import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
 import com.example.distrobackend.repository.CustomerDeliveryIssueRepository;
 import com.example.distrobackend.repository.CustomerOrderProviderChargeRepository;
 import com.example.distrobackend.repository.CustomerOrderShareRepository;
 import com.example.distrobackend.repository.OrderRepository;
 import com.example.distrobackend.repository.UserRepository;
+import com.example.distrobackend.repository.SupplierSettlementRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -33,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -47,17 +52,21 @@ class CustomerOrderReconciliationServiceTest {
     private final CustomerDeliveryIssueRepository issueRepository = mock(CustomerDeliveryIssueRepository.class);
     private final CustomerOrderProviderChargeRepository chargeRepository = mock(CustomerOrderProviderChargeRepository.class);
     private final FinancialLedgerService ledger = mock(FinancialLedgerService.class);
+    private final CommissionRuleService commissionRules = mock(CommissionRuleService.class);
     private final UserRepository userRepository = mock(UserRepository.class);
+    private final SupplierSettlementRepository settlementRepository = mock(SupplierSettlementRepository.class);
     private CustomerOrderReconciliationService service;
 
     @BeforeEach
     void setUp() {
         service = new CustomerOrderReconciliationService(
                 orderRepository, shareRepository, issueRepository, chargeRepository,
-                userRepository, ledger);
+                userRepository, ledger, commissionRules, settlementRepository);
         ReflectionTestUtils.setField(service, "enabled", true);
-        ReflectionTestUtils.setField(service, "feeRatePercent", new BigDecimal("3.00"));
         ReflectionTestUtils.setField(service, "inspectionHours", 24L);
+        org.mockito.Mockito.lenient().when(commissionRules.resolve(any(), any(), any())).thenReturn(
+                new CommissionRuleService.CommissionDecision(UUID.randomUUID(),
+                        new BigDecimal("3.00"), BigDecimal.ZERO, "KES"));
     }
 
     @Test
@@ -72,28 +81,31 @@ class CustomerOrderReconciliationServiceTest {
     }
 
     @Test
-    void verifiedPaymentCreditsTheDistributorGoodsShareImmediately() {
+    void verifiedPaymentKeepsDistributorGoodsShareHeldUntilDeliveryInspectionCompletes() {
         Order order = paidOrder();
         Payment payment = payment(order);
         when(orderRepository.findByIdWithOwnershipForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of());
         when(shareRepository.save(any(CustomerOrderShare.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(ledger.recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"), "KES")).thenReturn(true);
+        when(ledger.recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"),
+                BigDecimal.ZERO, "KES", payment.getProvider(), "UNKNOWN", false)).thenReturn(true);
 
         service.captureVerifiedCustomerPayment(order, payment);
         service.captureVerifiedCustomerPayment(order, payment);
 
-        verify(ledger, times(1)).recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"), "KES");
-        verify(ledger).recordCustomerOrderPlatformFee(order.getId(), new BigDecimal("240.00"), "KES");
-        verify(ledger).recordCustomerOrderShareCleared(
-                any(), eq(order.getOrganization()), eq(new BigDecimal("7760.00")), eq("KES"));
+        verify(ledger, times(1)).recordCustomerOrderPlatformHold(payment.getId(), new BigDecimal("8500.00"),
+                BigDecimal.ZERO, "KES", payment.getProvider(), "UNKNOWN", false);
+        verify(ledger).recordCustomerOrderPlatformFee(eq(order.getId()), eq(new BigDecimal("240.00")), eq("KES"),
+                any(), eq(payment.getProvider()), eq("UNKNOWN"), eq(false));
+        verify(ledger, never()).recordCustomerOrderShareCleared(
+                any(), any(), any(), any(), any(), any(), anyBoolean());
         verify(ledger, never()).recordCustomerOrderCapture(any(), any(), any(), any());
         ArgumentCaptor<CustomerOrderShare> shares = ArgumentCaptor.forClass(CustomerOrderShare.class);
-        verify(shareRepository, times(3)).save(shares.capture());
+        verify(shareRepository, times(2)).save(shares.capture());
         assertEquals(new BigDecimal("7760.00"), shares.getAllValues().get(0).getAmount());
-        assertEquals(CustomerShareStatus.CLEARED, shares.getAllValues().get(0).getStatus());
-        assertEquals(new BigDecimal("500.00"), shares.getAllValues().get(2).getAmount());
-        assertEquals(CustomerShareStatus.PENDING, shares.getAllValues().get(2).getStatus());
+        assertEquals(CustomerShareStatus.PENDING, shares.getAllValues().get(0).getStatus());
+        assertEquals(new BigDecimal("500.00"), shares.getAllValues().get(1).getAmount());
+        assertEquals(CustomerShareStatus.PENDING, shares.getAllValues().get(1).getStatus());
         assertEquals(CustomerOrderReconciliationStatus.RECONCILED, order.getReconciliationStatus());
         assertEquals(new BigDecimal("3.00"), order.getPlatformFeeRatePercent());
     }
@@ -126,11 +138,36 @@ class CustomerOrderReconciliationServiceTest {
         order.setDeliveredAt(OffsetDateTime.now().minusHours(25));
         assertEquals(2, service.clearDueShares(OffsetDateTime.now()));
         verify(ledger).recordCustomerOrderShareCleared(
-                eq(goods.getId()), eq(distributor), eq(new BigDecimal("7760.00")), eq("KES"));
+                eq(goods.getId()), eq(distributor), eq(new BigDecimal("7760.00")), eq("KES"),
+                isNull(), isNull(), eq(false));
         verify(ledger).recordCustomerOrderDeliveryCleared(
-                eq(delivery.getId()), eq(distributor), eq(new BigDecimal("500.00")), eq("KES"));
+                eq(delivery.getId()), eq(distributor), eq(new BigDecimal("500.00")), eq("KES"),
+                isNull(), isNull(), eq(false));
         assertEquals(CustomerShareStatus.CLEARED, goods.getStatus());
         assertEquals(CustomerShareStatus.CLEARED, delivery.getStatus());
+    }
+
+    @Test
+    void clearingProviderFundedOrganizationSharesCreatesOneSettlementSourcePerShare() {
+        Order order = paidOrder();
+        order.setDeliveredAt(OffsetDateTime.now().minusHours(25));
+        CustomerOrderShare goods = share(order, CustomerShareType.GOODS, new BigDecimal("7760.00"));
+        goods.setProvider(PaymentProvider.DARAJA);
+        goods.setProviderMode("TEST");
+        when(shareRepository.findByStatusWithOrder(CustomerShareStatus.PENDING)).thenReturn(List.of(goods));
+        when(issueRepository.existsByOrder_IdAndStatus(order.getId(), "OPEN")).thenReturn(false);
+
+        assertEquals(1, service.clearDueShares(OffsetDateTime.now()));
+
+        ArgumentCaptor<SupplierSettlement> settlement = ArgumentCaptor.forClass(SupplierSettlement.class);
+        verify(settlementRepository).save(settlement.capture());
+        assertEquals(goods, settlement.getValue().getCustomerOrderShare());
+        assertNull(settlement.getValue().getAllocation());
+        assertEquals(order.getOrganization(), settlement.getValue().getSupplierOrganization());
+        assertEquals(PaymentProvider.DARAJA, settlement.getValue().getProvider());
+        assertEquals("TEST", settlement.getValue().getProviderMode());
+        assertEquals(SupplierSettlementStatus.PENDING, settlement.getValue().getStatus());
+        assertEquals(new BigDecimal("7760.00"), settlement.getValue().getAmount());
     }
 
     @Test
@@ -212,9 +249,9 @@ class CustomerOrderReconciliationServiceTest {
 
         assertNull(delivery.getOrganization());
         assertEquals(true, delivery.isPlatformDelivery());
-        assertEquals(CustomerShareStatus.CLEARED, delivery.getStatus());
-        verify(ledger).recordCustomerOrderDeliveryCleared(
-                any(), isNull(), eq(new BigDecimal("700.00")), eq("KES"));
+        assertEquals(CustomerShareStatus.PENDING, delivery.getStatus());
+        verify(ledger, never()).recordCustomerOrderDeliveryCleared(
+                any(), any(), any(), any(), any(), any(), anyBoolean());
         assertEquals(new BigDecimal("850.00"), split.fee().add(split.delivery()));
     }
 
@@ -287,7 +324,9 @@ class CustomerOrderReconciliationServiceTest {
         assertEquals(new BigDecimal("3.00"), first.getPlatformFeeRatePercent());
         assertEquals(new BigDecimal("150.00"), first.getPlatformFeeAmount());
 
-        ReflectionTestUtils.setField(service, "feeRatePercent", new BigDecimal("5.00"));
+        org.mockito.Mockito.doReturn(new CommissionRuleService.CommissionDecision(UUID.randomUUID(),
+                        new BigDecimal("5.00"), BigDecimal.ZERO, "KES"))
+                .when(commissionRules).resolve(any(), any(), any());
         Order second = pricedOrder(new BigDecimal("5000.00"), new BigDecimal("700.00"));
         capture(second);
 
@@ -325,7 +364,8 @@ class CustomerOrderReconciliationServiceTest {
         Payment payment = payment(order);
         when(orderRepository.findByIdWithOwnershipForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(shareRepository.findByOrder_Id(order.getId())).thenReturn(List.of());
-        when(ledger.recordCustomerOrderPlatformHold(payment.getId(), order.getTotalAmount(), "KES")).thenReturn(true);
+        when(ledger.recordCustomerOrderPlatformHold(payment.getId(), order.getTotalAmount(), BigDecimal.ZERO,
+                "KES", payment.getProvider(), "UNKNOWN", false)).thenReturn(true);
         service.captureVerifiedCustomerPayment(order, payment);
     }
 

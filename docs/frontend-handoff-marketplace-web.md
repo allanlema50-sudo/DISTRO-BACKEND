@@ -176,6 +176,13 @@ return/app resume; only the backend's verified status is authoritative.
 
 ## Payment-history adapter: actual DTOs and safe normalization
 
+For customer-order payment/status responses, the backend also returns
+`providerFeeAmount` and `providerFeeStatus` (`PROVIDER_REPORTED` or
+`NOT_REPORTED`). For marketplace allocation responses, use `providerFee` and
+`providerFeeStatus`. These values describe only fees the provider actually
+reported; absent values are not estimates and must not be presented as a charge
+to the customer or a deduction from seller payable.
+
 The current web table expects `direction`, `counterpartyName`, `updatedAt`, and
 reconciliation details. Those fields are not present on every backend response.
 Keep a UI `PaymentTransaction` model if useful, but parse the two server DTOs
@@ -225,6 +232,33 @@ plus order ID unless another authorized API supplies the name.
 
 ## Organization payout destination onboarding
 
+### Current commission and provider-cost presentation
+
+The seller bears the platform commission. Apply the effective Super Admin
+commission rule when one exists; otherwise the general fallback is 3%. The
+backend calculates and returns the final amounts. LogiFlow bears payment
+provider costs: show only a fee actually reported by the provider, and do not
+estimate it, configure a provider-fee percentage, add it to the customer total,
+or deduct it from seller payable. If the provider did not report the fee, show
+“Not reported.” Seller payable is gross less platform commission.
+
+For **customer → distributor** payments, successful collection is not an
+immediate seller payout. The backend records the goods and delivery shares as
+held. Show the goods share as `Held — awaiting delivery` until delivery is
+recorded, then as `Under customer inspection` for the configured inspection
+window (24 hours by default). Only after that window, and only when no open
+delivery issue exists, does it become an internal organization payable and a
+customer-order-share settlement. An assigned organization driver may be the
+delivery-share recipient; a MyDistro pool-driver share is not an organization
+payout. Assignment alone does not release money. An open issue keeps unreleased
+shares on hold. The internal payable is not a bank/M-Pesa balance. Once released,
+the organization's settlement follows the same beneficiary, batch, attempt,
+provider/mode matching, and payout-journal lifecycle as manufacturer settlements.
+Show `TEST`, `LIVE`, or `DEMO` from the stored response; a TEST settlement success
+does not mean real funds were transferred. An ambiguous Daraja B2C result stays
+unresolved and must not be offered for retry until the provider outcome is
+conclusively known.
+
 A payout beneficiary is where an organization may receive a supplier payout.
 It is not a card, a customer collection method, or evidence that a payout has
 already occurred. These APIs are for manufacturer/distributor administrators;
@@ -233,14 +267,17 @@ Paystack credentials stay on the backend.
 | Action | Endpoint |
 | --- | --- |
 | Load supported banks | `GET /api/v1/finance/beneficiaries/banks?currency=KES` |
-| Load mobile-money providers | `GET /api/v1/finance/beneficiaries/mobile-money-providers?currency=KES` |
+| Load mobile-money providers | `GET /api/v1/finance/beneficiaries/mobile-money-providers?currency=KES&provider=PAYSTACK` or `provider=DARAJA` |
 | Resolve a bank account name | `POST /api/v1/finance/beneficiaries/resolve-bank-account` |
 | Register payout destination | `POST /api/v1/finance/beneficiaries` |
 | List own organization's destinations | `GET /api/v1/finance/beneficiaries?page=0&size=20` |
+| Replace an organization's destination | `PUT /api/v1/finance/beneficiaries/{beneficiaryId}` |
+| Suspend/remove an organization's destination | `DELETE /api/v1/finance/beneficiaries/{beneficiaryId}` |
 | Read own organization ledger payable | `GET /api/v1/organization/ledger-balance?currency=KES` |
 
 All beneficiary calls require a bearer token for an organization administrator.
-Availability also depends on Paystack being configured with transfers enabled.
+Paystack bank/recipient calls require Paystack transfers enabled. Daraja mobile
+destinations require `MPESA_B2C_ENABLED=true` and use the current Daraja mode.
 
 ### Bank-account form UX (important)
 
@@ -267,6 +304,13 @@ Availability also depends on Paystack being configured with transfers enabled.
    a recipient with stale or mismatched details.
 7. On success clear the full number from client state and show only the
    backend's masked account information.
+8. To edit, reopen the form prefilled only with safe fields (never the full
+   number), resolve/confirm the new bank details, then `PUT` the beneficiary
+   with the same body as create. The backend creates a replacement provider
+   destination and keeps the prior record suspended for history. If an
+   unsettled payout is attached to it, show the conflict and ask the user to
+   resolve that payout first. `DELETE` suspends the destination; it does not
+   erase payout history. Refresh the list after either action.
 
 Resolve request:
 
@@ -289,14 +333,18 @@ Create request:
 
 ### M-Pesa/mobile-money beneficiary UX
 
-Load the provider list from `GET .../mobile-money-providers?currency=KES` and
-use the returned provider `code`. Ask for the recipient name and Kenyan mobile
-number, then display both for explicit confirmation before submit. The current
-provider flow does not resolve a Kenyan mobile number to a verified registered
-name; label the name as user-entered, not provider-verified.
+Load the provider list with an explicit rail:
+`GET .../mobile-money-providers?currency=KES&provider=PAYSTACK` or
+`provider=DARAJA`. Ask for the recipient name and Kenyan mobile number, then
+display both for confirmation. For Paystack include the selected `bankCode` and
+`provider: "PAYSTACK"`; for Daraja send `provider: "DARAJA"` and the number
+without a Paystack bank code. The name is user-entered, not provider-verified.
+Display the saved destination's provider and `providerMode` so organizations
+can distinguish TEST from LIVE destinations.
 
 ```json
 {
+  "provider": "PAYSTACK",
   "method": "MOBILE_MONEY",
   "accountName": "<user-confirmed-recipient-name>",
   "currency": "KES",
@@ -306,11 +354,20 @@ name; label the name as user-entered, not provider-verified.
 }
 ```
 
+For a Daraja B2C M-Pesa destination, omit `bankCode` and explicitly send
+`"provider": "DARAJA"`. The backend stores the number encrypted and returns
+only a mask. The destination's `providerMode` is a historical TEST/LIVE
+snapshot; never infer it from the current deployment environment.
+
 The response contains only a masked `accountMask`, plus `status`, `provider`,
 `providerMode`, and other beneficiary metadata. If status is `PENDING_REVIEW`,
 explain that the destination is not yet usable. If `ACTIVE`, explain that it
 can be selected for a future eligible payout; do not promise an immediate
-transfer. Super Admin review is configurable and defaults off. A ledger balance
+transfer. The backend blocks product publication and distributor offer
+activation unless the organization has at least one active destination on an
+enabled rail, and blocks paid checkout when a supplier lacks a destination for
+the selected provider and TEST/LIVE mode. Show the backend conflict as a clear
+“Add or activate payout details” next step. Super Admin review is configurable and defaults off. A ledger balance
 is an internal payable, not money in a bank account.
 
 ## Render sandbox configuration and client behavior
@@ -353,6 +410,40 @@ visibly separate from Paystack TEST.
 - Do not build driver payout onboarding: no driver payout beneficiary API is
   implemented.
 
+## Required user-facing states and messages
+
+Show backend validation and state errors beside the control that caused them;
+also use a toast for a completed action or a recoverable network failure. Keep
+the form values when validation fails, but never retain a full bank/mobile
+number after a successful save. Prefer the API's safe `message` field, mapped
+to friendly copy below; do not display stack traces, provider payloads, or raw
+HTML returned by a gateway.
+
+| Situation/API result | UI behavior and suggested copy |
+| --- | --- |
+| Product publish, distributor offer create/resume, or offer activation is blocked because no active destination exists (`409`) | Keep the item as a draft/paused offer. Show an inline warning and CTA: **“Set up an active payout method before you can sell this item.”** Button: **“Add payout method”** opens organization payout settings. After save, refresh eligibility and let the user retry. |
+| Paid checkout is blocked because a seller lacks a destination matching the selected collection provider/mode (`409`) | Do not create a payment attempt. Explain: **“This seller is not ready to receive payouts for this payment method yet. Choose another available method or contact the seller.”** Do not tell the buyer to add the seller’s account details. |
+| Beneficiary has `PENDING_REVIEW` | Show **“Payout method submitted and awaiting review. It cannot receive payouts yet.”** Disable sell/payout-ready indicators and offer refresh. |
+| Bank list is empty or fails | Keep the form open; show loading, empty, and retry states. Empty: **“No banks are available right now. Try again later.”** Do not silently substitute a hard-coded list. For `401/403`, request sign-in or explain access is restricted. |
+| Account resolution fails or name does not match at save | Keep the selected bank and number in the current form only; show an inline error asking the user to check the details and resolve again. Require another confirmation; never create from stale resolved data. |
+| Beneficiary edit/delete is blocked because an unsettled payout references it (`409`) | Explain: **“This payout method is being used for a pending settlement. Resolve that settlement before changing or removing the method.”** Refresh settlement state; do not retry the mutation automatically. |
+| Payment status is `PENDING`, `INITIALIZING`, or `OUTCOME_UNKNOWN` | Show **“Payment confirmation is pending. Do not pay again yet.”** Refresh status; disable a second charge unless the API explicitly returns `retryAllowed: true`. A redirect or browser return is not proof of payment. |
+| Daraja B2C payout status is `OUTCOME_UNKNOWN` | Show **“Payout status is being verified. Do not retry or change this payout method yet.”** Hide retry. Only an authorized admin’s evidence-based reconciliation can resolve it. |
+| `401`, `403`, `404`, validation error, or service unavailable | `401`: sign in again. `403`: show permission message. `404`: refresh the resource and return to its list. Validation: show field-level errors. `5xx`/network timeout: preserve safe state, refresh authoritative status before retrying. |
+
+Use persistent inline banners for a blocking eligibility issue; use a toast
+only to confirm “Payout method saved,” “Payout method removed,” or “Status
+refreshed.” Do not use a success toast for provider initialization as if money
+were collected or transferred. Every payment, allocation, and settlement must
+show its stored `TEST`, `LIVE`, or `DEMO` marker; never infer it from the
+current environment.
+
+There is no separate client-side “seller payout-ready” preflight endpoint in
+this contract. Treat the server response from publish/offer activation or
+checkout as authoritative; when it returns the payout-eligibility conflict,
+show the corresponding message above. Do not assume an old beneficiary list
+means the destination is still active or matches the selected provider mode.
+
 ## Copy-ready implementation prompt
 
 > Integrate the organization/marketplace payment and payout-destination flows
@@ -365,6 +456,9 @@ visibly separate from Paystack TEST.
 > request. Include mobile-money onboarding using backend provider options and
 > state clearly that the recipient name is user-entered. Never expose provider
 > secrets, trust redirects, show a payable as paid out, or invent API fields.
+> When publish/offer or checkout is blocked by payout eligibility, show the
+> actionable message from this handoff and route the organization admin to
+> payout settings; never ask the buyer to add the seller's payout details.
 > Add tests for pending/unknown/success/failure, idempotency, TEST/LIVE labels,
 > beneficiary confirmation, masked data, API errors, and access restrictions.
 > Update the existing payment-history adapter first: customer payment history

@@ -85,9 +85,9 @@ public class PaymentService {
     private final PurchaseOrderSettlementPaymentRepository settlementPaymentRepository;
     private final PlatformFeeService platformFeeService;
     private final ActivityAuditService activityAuditService;
+    private final PayoutDestinationEligibilityService payoutEligibilityService;
 
-    @Autowired(required = false)
-    private CustomerOrderReconciliationService customerOrderReconciliationService;
+    private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
     @Autowired
     public PaymentService(PaymentRepository paymentRepository,
@@ -104,7 +104,9 @@ public class PaymentService {
                           CustomerOrderPaystackPaymentService customerOrderPaystackPaymentService,
                           PurchaseOrderSettlementPaymentRepository settlementPaymentRepository,
                           PlatformFeeService platformFeeService,
-                          ActivityAuditService activityAuditService) {
+                          ActivityAuditService activityAuditService,
+                          PayoutDestinationEligibilityService payoutEligibilityService,
+                          CustomerOrderReconciliationService customerOrderReconciliationService) {
         this.paymentRepository = paymentRepository;
         this.purchaseOrderRepository = purchaseOrderRepository;
         this.settlementRepository = settlementRepository;
@@ -120,6 +122,8 @@ public class PaymentService {
         this.settlementPaymentRepository = settlementPaymentRepository;
         this.platformFeeService = platformFeeService;
         this.activityAuditService = activityAuditService;
+        this.payoutEligibilityService = payoutEligibilityService;
+        this.customerOrderReconciliationService = customerOrderReconciliationService;
     }
 
     /** Compatibility constructor for existing customer-order unit fixtures. */
@@ -128,11 +132,13 @@ public class PaymentService {
                           OrderService orderService,
                           RestTemplate darajaRestTemplate) {
         this(paymentRepository, null, null, orderRepository, orderService, darajaRestTemplate,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @Value("${mpesa.base-url}")
     private String baseUrl;
+    @Value("${mpesa.mode:TEST}")
+    private String mpesaMode;
     @Value("${mpesa.consumer-key}")
     private String consumerKey;
     @Value("${mpesa.consumer-secret}")
@@ -209,6 +215,10 @@ public class PaymentService {
             return confirmDemoCustomerPayment(order, request.phoneNumber(), request.idempotencyKey(), false);
         }
         ensureConfigured();
+        if (payoutEligibilityService != null) {
+            payoutEligibilityService.requireDestination(order.getOrganization().getId(), PaymentProvider.DARAJA,
+                    normalizeProviderMode(mpesaMode));
+        }
 
         if (request.idempotencyKey() != null && !request.idempotencyKey().isBlank()) {
             Payment keyedPayment = paymentRepository.findByIdempotencyKey(request.idempotencyKey().trim()).orElse(null);
@@ -267,7 +277,7 @@ public class PaymentService {
         payment.setMethod(PaymentMethod.MPESA);
         payment.setProviderReference(null);
         payment.setProviderAuthorizationUrl(null);
-        payment.setProviderMode(null);
+        payment.setProviderMode(normalizeProviderMode(mpesaMode));
         payment.setPhoneNumber(phone);
         payment.setInitiatedAt(OffsetDateTime.now());
         payment.setFailureReason(null);
@@ -498,7 +508,13 @@ public class PaymentService {
             customerOrderReconciliationService.captureVerifiedCustomerPayment(order, payment);
         } else if (financialLedgerService != null) {
             financialLedgerService.recordCustomerOrderCapture(
-                    payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency());
+                    payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency(),
+                    payment.getProvider(), payment.getProviderMode(),
+                    payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
+            financialLedgerService.recordProviderFeeDeducted("CUSTOMER_ORDER_PAYMENT", payment.getId(),
+                    payment.getProviderFeeAmount(), payment.getCurrency(), payment.getProvider(),
+                    payment.getProviderMode(),
+                    payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
         }
     }
 
@@ -674,7 +690,9 @@ public class PaymentService {
         return new PaymentStatusResponse(orderId, payment.getId(), payment.getStatus(), payment.getAmount(),
                 payment.getMpesaReceiptNumber(), payment.getFailureReason(),
                 payment.getProvider() == null ? "DARAJA" : payment.getProvider().name(),
-                payment.getProviderReference(), payment.getProviderAuthorizationUrl(), payment.getProviderMode());
+                payment.getProviderReference(), payment.getProviderAuthorizationUrl(), payment.getProviderMode(),
+                payment.getProviderFeeAmount(),
+                payment.getProviderFeeAmount() == null ? "NOT_REPORTED" : "PROVIDER_REPORTED");
     }
 
     private MpesaStkPushResponse sendStkPush(Order order, String phone, int amount) {
@@ -719,6 +737,10 @@ public class PaymentService {
                     "A bank transfer payment is already under way for this purchase order");
         }
         ensureConfigured();
+        if (payoutEligibilityService != null) {
+            payoutEligibilityService.requireDestination(order.getSupplierOrganization().getId(),
+                    PaymentProvider.DARAJA, normalizeProviderMode(mpesaMode));
+        }
         String key = request.idempotencyKey() == null ? null : request.idempotencyKey().trim();
         if (!isBlank(key)) {
             PurchaseOrderSettlement existing = settlementRepository.findByIdempotencyKey(key).orElse(null);
@@ -1091,6 +1113,7 @@ public class PaymentService {
         }
         payment.setMethod(PaymentMethod.OTHER);
         payment.setProvider(PaymentProvider.DEMO);
+        payment.setProviderMode("DEMO");
         payment.setStatus(PaymentStatus.CONFIRMED);
         payment.setPhoneNumber(phone);
         payment.setAmount(order.getTotalAmount());
@@ -1144,6 +1167,12 @@ public class PaymentService {
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static String normalizeProviderMode(String value) {
+        if (value == null) return "UNKNOWN";
+        String normalized = value.trim().toUpperCase(java.util.Locale.ROOT);
+        return "TEST".equals(normalized) || "LIVE".equals(normalized) ? normalized : "UNKNOWN";
     }
 
     private void auditPayment(Payment payment, boolean captured) {

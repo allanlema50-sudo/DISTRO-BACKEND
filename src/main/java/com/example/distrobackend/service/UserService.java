@@ -55,32 +55,33 @@ public class UserService {
     private final RefreshTokenService refreshTokenService;
     private final UserAvatarRepository userAvatarRepository;
 
-    @Autowired(required = false)
-    private TripStopRepository tripStopRepository;
+    private final TripStopRepository tripStopRepository;
 
-    @Autowired(required = false)
-    private InvitationRepository invitationRepository;
+    private final InvitationRepository invitationRepository;
 
-    @Autowired(required = false)
-    private RiderProfileRepository riderProfileRepository;
+    private final RiderProfileRepository riderProfileRepository;
 
     @Autowired
     public UserService(UserRepository userRepository, CustomerAddressRepository customerAddressRepository,
                        PushDeviceTokenRepository pushDeviceTokenRepository,
                        OtpVerificationRepository otpRepository, RefreshTokenService refreshTokenService,
-                       UserAvatarRepository userAvatarRepository) {
+                       UserAvatarRepository userAvatarRepository, TripStopRepository tripStopRepository,
+                       InvitationRepository invitationRepository, RiderProfileRepository riderProfileRepository) {
         this.userRepository = userRepository;
         this.customerAddressRepository = customerAddressRepository;
         this.pushDeviceTokenRepository = pushDeviceTokenRepository;
         this.otpRepository = otpRepository;
         this.refreshTokenService = refreshTokenService;
         this.userAvatarRepository = userAvatarRepository;
+        this.tripStopRepository = tripStopRepository;
+        this.invitationRepository = invitationRepository;
+        this.riderProfileRepository = riderProfileRepository;
     }
 
     /** Compatibility constructor for existing unit fixtures that do not exercise mobile profile APIs. */
     public UserService(UserRepository userRepository, OtpVerificationRepository otpRepository,
                        RefreshTokenService refreshTokenService) {
-        this(userRepository, null, null, otpRepository, refreshTokenService, null);
+        this(userRepository, null, null, otpRepository, refreshTokenService, null, null, null, null);
     }
 
     @Transactional

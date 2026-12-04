@@ -57,6 +57,10 @@ public class Payment {
     @Column(name = "provider_mode", length = 8)
     private String providerMode;
 
+    /** Provider-reported fee in major currency units; null until reported. */
+    @Column(name = "provider_fee_amount", precision = 14, scale = 2)
+    private BigDecimal providerFeeAmount;
+
     @Column(name = "amount", nullable = false, precision = 12, scale = 2)
     private BigDecimal amount;
 

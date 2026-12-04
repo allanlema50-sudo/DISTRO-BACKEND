@@ -19,7 +19,6 @@ import com.example.distrobackend.repository.PaymentRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,9 +47,9 @@ public class CustomerOrderPaystackPaymentService {
     private final FinancialLedgerService financialLedgerService;
     private final PlatformTransactionManager transactionManager;
     private final ActivityAuditService activityAuditService;
+    private final PayoutDestinationEligibilityService payoutEligibilityService;
 
-    @Autowired(required = false)
-    private CustomerOrderReconciliationService customerOrderReconciliationService;
+    private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
     public PaymentInitiateResponse initiate(AuthenticatedUser actor, PaymentInitiateRequest request) {
         if (request == null || request.orderId() == null) {
@@ -62,6 +61,12 @@ public class CustomerOrderPaystackPaymentService {
         if (order.getStatus() != OrderStatus.PENDING) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT, "Only pending orders can be paid");
         }
+        if (order.getOrganization() == null || order.getOrganization().getId() == null) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "The order seller has no organization payout destination owner");
+        }
+        payoutEligibilityService.requireDestination(order.getOrganization().getId(), PaymentProvider.PAYSTACK,
+                paystackPaymentService.mode());
         if (order.getCustomer() == null || order.getCustomer().getEmail() == null
                 || order.getCustomer().getEmail().isBlank()) {
             throw new ApiException(ErrorCode.BAD_REQUEST,
@@ -131,6 +136,7 @@ public class CustomerOrderPaystackPaymentService {
 
         if ("charge.success".equals(webhook.event())) {
             verifyAmountAndCurrency(attempt, webhook.amountMinor(), webhook.currency());
+            applyProviderFee(payment, webhook.feesMinor());
             settle(order, payment, attempt);
         } else {
             fail(payment, attempt, webhook.gatewayResponse() == null
@@ -157,6 +163,7 @@ public class CustomerOrderPaystackPaymentService {
         switch (verification.status().toLowerCase(Locale.ROOT)) {
             case "success" -> {
                 verifyAmountAndCurrency(attempt, verification.amountMinor(), verification.currency());
+                applyProviderFee(payment, verification.feesMinor());
                 settle(order, payment, attempt);
                 return true;
             }
@@ -256,7 +263,10 @@ public class CustomerOrderPaystackPaymentService {
             customerOrderReconciliationService.captureVerifiedCustomerPayment(order, payment);
         } else {
             financialLedgerService.recordCustomerOrderCapture(payment.getId(), order.getOrganization(),
-                    payment.getAmount(), payment.getCurrency());
+                    payment.getAmount(), payment.getCurrency(), payment.getProvider(), payment.getProviderMode(), false);
+            financialLedgerService.recordProviderFeeDeducted("CUSTOMER_ORDER_PAYMENT", payment.getId(),
+                    payment.getProviderFeeAmount(), payment.getCurrency(), payment.getProvider(),
+                    payment.getProviderMode(), false);
         }
     }
 
@@ -283,6 +293,11 @@ public class CustomerOrderPaystackPaymentService {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
                     "Paystack payment amount or currency does not match the order");
         }
+    }
+
+    private static void applyProviderFee(Payment payment, Long feeMinor) {
+        if (feeMinor == null || feeMinor < 0) return;
+        payment.setProviderFeeAmount(BigDecimal.valueOf(feeMinor, 2));
     }
 
     private PaymentInitiateResponse response(UUID attemptId, UUID paymentId, String message) {

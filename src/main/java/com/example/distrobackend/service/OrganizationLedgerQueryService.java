@@ -54,6 +54,6 @@ public class OrganizationLedgerQueryService {
         BigDecimal payable = financialLedgerService.payableBalance(target, walletCurrency);
         return new OrganizationLedgerBalanceResponse(target,
                 currency == null || currency.isBlank() ? walletCurrency : currency,
-                payable, collected, fee);
+                payable, collected, fee, wallet.providerModes());
     }
 }

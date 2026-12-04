@@ -179,13 +179,6 @@ public class DriverController {
         }
     }
 
-    private static void requireOrganizationAdmin(AuthenticatedUser actor) {
-        if (actor == null || (actor.role() != UserRole.MANUFACTURER_ADMIN
-                && actor.role() != UserRole.DISTRIBUTOR_ADMIN)) {
-            throw new ApiException(ErrorCode.ACCESS_DENIED);
-        }
-    }
-
     private static DriverStatusFilter parseStatus(String status) {
         if (status == null || status.isBlank()) return new DriverStatusFilter(null, null);
         if ("APPROVED".equalsIgnoreCase(status)) {

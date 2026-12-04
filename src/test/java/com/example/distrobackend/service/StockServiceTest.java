@@ -64,6 +64,9 @@ class StockServiceTest {
     @Mock
     private ProductAuthorizationService productAuthorizationService;
 
+    @Mock
+    private PayoutDestinationEligibilityService payoutEligibilityService;
+
     @InjectMocks
     private StockService stockService;
 

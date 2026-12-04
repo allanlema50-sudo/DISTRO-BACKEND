@@ -52,6 +52,9 @@ class ProductLifecycleServiceTest {
     @Mock
     private StockMovementRepository stockMovementRepository;
 
+    @Mock
+    private PayoutDestinationEligibilityService payoutEligibilityService;
+
     @InjectMocks
     private ProductLifecycleService productLifecycleService;
 

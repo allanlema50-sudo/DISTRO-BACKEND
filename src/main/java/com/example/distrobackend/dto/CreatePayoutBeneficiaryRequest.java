@@ -14,5 +14,14 @@ public record CreatePayoutBeneficiaryRequest(
         @Size(max = 30) String bankCode,
         @Size(max = 150) String email,
         @AssertTrue(message = "Confirm the payout destination details before submitting")
-        boolean detailsConfirmed
-) {}
+        boolean detailsConfirmed,
+        @Size(max = 20) String provider
+) {
+    /** Backward-compatible PAYSTACK default for clients built against the prior request contract. */
+    public CreatePayoutBeneficiaryRequest(String method, String accountName, String currency,
+                                          String mobileNumber, String accountNumber, String bankCode,
+                                          String email, boolean detailsConfirmed) {
+        this(method, accountName, currency, mobileNumber, accountNumber, bankCode, email,
+                detailsConfirmed, "PAYSTACK");
+    }
+}

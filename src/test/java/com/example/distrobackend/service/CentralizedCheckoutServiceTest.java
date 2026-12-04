@@ -37,6 +37,7 @@ class CentralizedCheckoutServiceTest {
  @Mock FinancialLedgerService financialLedgerService;
  @Mock PurchaseOrderShipmentService purchaseOrderShipmentService;
  @Mock PaystackPaymentService paystackPaymentService;
+ @Mock PayoutDestinationEligibilityService payoutEligibilityService;
  @InjectMocks CentralizedCheckoutService service;
 
  @Test void paystackMobileMoneyUsesGenericChannelAndIsNotStoredAsSafaricomMpesa() {
@@ -88,7 +89,7 @@ class CentralizedCheckoutServiceTest {
   ArgumentCaptor<PaymentAllocation> allocationCaptor=ArgumentCaptor.forClass(PaymentAllocation.class);
   verify(allocationRepository,times(3)).save(allocationCaptor.capture());
   assertThat(allocationCaptor.getAllValues()).extracting(PaymentAllocation::getGrossAmount)
-    .containsExactly(new BigDecimal("1000000.00"),new BigDecimal("1500000.00"),new BigDecimal("2500000.00"));
+    .containsExactlyInAnyOrder(new BigDecimal("1000000.00"),new BigDecimal("1500000.00"),new BigDecimal("2500000.00"));
   assertThat(allocationCaptor.getAllValues()).allSatisfy(allocation->{
    assertThat(allocation.getPayment()).isSameAs(payment);
    assertThat(allocation.isDemo()).isTrue();

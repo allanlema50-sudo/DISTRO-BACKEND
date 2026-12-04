@@ -94,6 +94,10 @@ public class Order {
     @Column(name = "platform_fee_rate_percent", precision = 6, scale = 3)
     private BigDecimal platformFeeRatePercent;
 
+    @Column(name = "platform_fee_rule_id")
+    @JdbcTypeCode(SqlTypes.UUID)
+    private UUID platformFeeRuleId;
+
     @Column(name = "platform_fee_amount", precision = 19, scale = 2)
     private BigDecimal platformFeeAmount;
 

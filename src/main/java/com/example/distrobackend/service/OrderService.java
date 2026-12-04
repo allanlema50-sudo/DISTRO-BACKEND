@@ -22,7 +22,6 @@ import com.example.distrobackend.repository.TripStopRepository;
 import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -52,11 +51,9 @@ public class OrderService {
     private final PlatformSettingsService platformSettingsService;
     private final ActivityAuditService activityAuditService;
 
-    @Autowired(required = false)
-    private CustomerOrderReconciliationService customerOrderReconciliationService;
+    private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
-    @Autowired(required = false)
-    private TripStopRepository tripStopRepository;
+    private final TripStopRepository tripStopRepository;
 
     @Value("${app.orders.reservation-ttl:15m}")
     private Duration reservationTtl;

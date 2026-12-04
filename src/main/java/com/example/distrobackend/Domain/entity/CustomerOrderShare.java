@@ -2,6 +2,7 @@ package com.example.distrobackend.Domain.entity;
 
 import com.example.distrobackend.Domain.enums.CustomerShareStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareType;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -57,6 +58,13 @@ public class CustomerOrderShare {
 
     @Column(nullable = false, length = 3)
     private String currency;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "provider", length = 20)
+    private PaymentProvider provider;
+
+    @Column(name = "provider_mode", length = 8)
+    private String providerMode;
 
     @Column(name = "platform_delivery", nullable = false)
     private boolean platformDelivery;

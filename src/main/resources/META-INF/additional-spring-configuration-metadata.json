@@ -69,5 +69,44 @@
     ,{ "name": "paystack.test-auto-settlement-enabled", "type": "java.lang.Boolean", "description": "Enable automatic supplier payout batches only with Paystack TEST credentials and transfers enabled." }
     ,{ "name": "paystack.test-auto-settlement.scan-ms", "type": "java.lang.Long", "description": "Delay between scans for eligible Paystack TEST automatic settlements." }
     ,{ "name": "paystack.test-auto-settlement.batch-size", "type": "java.lang.Integer", "description": "Maximum automatic settlement candidates scanned per worker run." }
+    ,{ "name": "app.otp.delivery-ttl-minutes", "type": "java.lang.Integer", "description": "Lifetime in minutes for OTP delivery records." }
+    ,{ "name": "app.demo.customer-fulfillment.enabled", "type": "java.lang.Boolean", "description": "Enable controlled demo fulfillment behavior." }
+    ,{ "name": "mailgun.api.key", "type": "java.lang.String", "description": "Mailgun API key." }
+    ,{ "name": "mailgun.domain", "type": "java.lang.String", "description": "Mailgun sending domain." }
+    ,{ "name": "mailgun.api.base-url", "type": "java.lang.String", "description": "Mailgun API base URL." }
+    ,{ "name": "email.provider", "type": "java.lang.String", "description": "Configured outbound email provider." }
+    ,{ "name": "brevo.api-key", "type": "java.lang.String", "description": "Brevo API key." }
+    ,{ "name": "brevo.sender.email", "type": "java.lang.String", "description": "Brevo sender email address." }
+    ,{ "name": "brevo.sender.name", "type": "java.lang.String", "description": "Brevo sender display name." }
+    ,{ "name": "mpesa.checkout-callback-url", "type": "java.lang.String", "description": "Daraja STK checkout callback endpoint." }
+    ,{ "name": "mpesa.callback-allowed-ips", "type": "java.lang.String", "description": "Optional comma-separated trusted callback source IP addresses." }
+    ,{ "name": "mpesa.callback-ip-allowlist-required", "type": "java.lang.Boolean", "description": "Require a configured trusted IP allowlist for callbacks." }
+    ,{ "name": "mpesa.callback-trusted-proxy-count", "type": "java.lang.Integer", "description": "Number of trusted reverse proxies when resolving callback client IP." }
+    ,{ "name": "mpesa.callback-header-secret-enabled", "type": "java.lang.Boolean", "description": "Whether callback requests must include the configured secret header." }
+    ,{ "name": "payments.ledger-consistency-cron", "type": "java.lang.String", "description": "Schedule for the payment ledger consistency scan." }
+    ,{ "name": "payments.ledger-consistency-batch-size", "type": "java.lang.Integer", "description": "Maximum records handled by a ledger consistency scan." }
+    ,{ "name": "mpesa.stk-query-url", "type": "java.lang.String", "description": "Daraja STK transaction-query endpoint." }
+    ,{ "name": "paystack.customer-order.review-after-hours", "type": "java.lang.Integer", "description": "Hours before an eligible customer order enters its review window." }
+    ,{ "name": "logiflow.marketplace-checkout.enabled", "type": "java.lang.Boolean", "description": "Enable distributor marketplace checkout." }
+    ,{ "name": "routing.geocoder-base-url", "type": "java.lang.String", "description": "Geocoder service base URL." }
+    ,{ "name": "routing.osrm-base-url", "type": "java.lang.String", "description": "OSRM routing service base URL." }
+    ,{ "name": "customer.order.reconciliation.enabled", "type": "java.lang.Boolean", "description": "Enable customer-order financial share reconciliation." }
+    ,{ "name": "customer.order.platform-fee-percent", "type": "java.math.BigDecimal", "description": "Fallback customer-order platform fee percentage." }
+    ,{ "name": "customer.order.inspection-hours", "type": "java.lang.Integer", "description": "Customer-order inspection period in hours." }
+    ,{ "name": "customer.order.share-clear-ms", "type": "java.lang.Long", "description": "Interval for clearing eligible customer-order shares." }
+    ,{ "name": "mpesa.mode", "type": "java.lang.String", "description": "Daraja provider mode, TEST or LIVE." }
+    ,{ "name": "mpesa.b2c.enabled", "type": "java.lang.Boolean", "description": "Enable Daraja B2C supplier payouts." }
+    ,{ "name": "mpesa.b2c.url", "type": "java.lang.String", "description": "Daraja B2C payout endpoint." }
+    ,{ "name": "mpesa.b2c.shortcode", "type": "java.lang.String", "description": "Daraja B2C business shortcode." }
+    ,{ "name": "mpesa.b2c.initiator-name", "type": "java.lang.String", "description": "Daraja B2C initiator name." }
+    ,{ "name": "mpesa.b2c.security-credential", "type": "java.lang.String", "description": "Encrypted Daraja B2C security credential." }
+    ,{ "name": "mpesa.b2c.result-url", "type": "java.lang.String", "description": "Daraja B2C result callback URL." }
+    ,{ "name": "mpesa.b2c.timeout-url", "type": "java.lang.String", "description": "Daraja B2C queue-timeout callback URL." }
+    ,{ "name": "payments.destination-encryption-key", "type": "java.lang.String", "description": "Base64-encoded 32-byte key for encrypting payout destinations at rest." }
+    ,{ "name": "logiflow.demo-payments.enabled", "type": "java.lang.Boolean", "description": "Enable explicitly controlled simulated payment flows." }
+    ,{ "name": "logiflow.demo-payments.allowed-organization-ids", "type": "java.lang.String", "description": "Comma-separated organizations allowed to use simulated payments." }
+    ,{ "name": "logiflow.demo-payments.outcome", "type": "java.lang.String", "description": "Configured simulated payment result." }
+    ,{ "name": "logiflow.demo-payments.confirmation-delay-seconds", "type": "java.lang.Long", "description": "Delay before a simulated payment result is confirmed." }
+    ,{ "name": "logiflow.demo-payments.poll-interval-ms", "type": "java.lang.Long", "description": "Polling interval for simulated payment confirmation." }
   ]
 }

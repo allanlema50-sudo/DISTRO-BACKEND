@@ -78,4 +78,21 @@ class DeploymentEnvironmentDiagnosticsTest {
                 issue.contains("PAYSTACK_WEBHOOK_SECRET must be a Paystack signing secret"));
         assertThat(report.toString()).doesNotContain(webhookUrl, "sk_test_placeholder");
     }
+
+    @Test
+    void listsRequiredDarajaB2cSecretsWhenSandboxPayoutsAreEnabled() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("JWT_SECRET", "present")
+                .withProperty("MPESA_B2C_ENABLED", "true")
+                .withProperty("MPESA_MODE", "TEST")
+                .withProperty("MPESA_B2C_URL", "https://sandbox.safaricom.co.ke/mpesa/b2c/v3/paymentrequest");
+
+        DeploymentEnvironmentDiagnostics.Report report =
+                DeploymentEnvironmentDiagnostics.inspect(environment);
+
+        assertThat(report.enabledFeatureMissing()).anyMatch(issue -> issue.contains("Daraja B2C payouts")
+                && issue.contains("MPESA_B2C_INITIATOR_NAME")
+                && issue.contains("PAYMENT_DESTINATION_ENCRYPTION_KEY"));
+        assertThat(report.toString()).doesNotContain("present");
+    }
 }

@@ -47,6 +47,7 @@ class CustomerOrderPaystackPaymentServiceTest {
     @Mock private OrderService orderService;
     @Mock private FinancialLedgerService financialLedgerService;
     @Mock private PlatformTransactionManager transactionManager;
+    @Mock private PayoutDestinationEligibilityService payoutEligibilityService;
 
     private CustomerOrderPaystackPaymentService service;
     private Order order;
@@ -59,7 +60,7 @@ class CustomerOrderPaystackPaymentServiceTest {
     void setUp() {
         service = new CustomerOrderPaystackPaymentService(paystack, attemptStore, attemptRepository,
                 paymentRepository, orderRepository, orderService, financialLedgerService, transactionManager,
-                null);
+                null, payoutEligibilityService, null);
         orderId = UUID.randomUUID();
         paymentId = UUID.randomUUID();
         attemptId = UUID.randomUUID();
@@ -72,6 +73,9 @@ class CustomerOrderPaystackPaymentServiceTest {
         order.setOrderNumber("ORD-1001");
         order.setCustomer(customer);
         order.setStatus(OrderStatus.PENDING);
+        com.example.distrobackend.Domain.entity.Organization seller = new com.example.distrobackend.Domain.entity.Organization();
+        seller.setId(UUID.randomUUID());
+        order.setOrganization(seller);
         order.setTotalAmount(new BigDecimal("1250.00"));
     }
 

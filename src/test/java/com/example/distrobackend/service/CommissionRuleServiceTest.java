@@ -86,10 +86,11 @@ class CommissionRuleServiceTest {
 
         var breakdown = decision.calculate(new BigDecimal("5.00"), new BigDecimal("1.00"));
 
-        assertThat(breakdown.commission()).isEqualByComparingTo("4.00");
+        assertThat(breakdown.commission()).isEqualByComparingTo("5.00");
         assertThat(breakdown.supplierAmount()).isEqualByComparingTo("0.00");
+        assertThat(breakdown.providerFee()).isEqualByComparingTo("1.00");
         assertThat(breakdown.gross()).isEqualByComparingTo(
-                breakdown.providerFee().add(breakdown.commission()).add(breakdown.supplierAmount()));
+                breakdown.commission().add(breakdown.supplierAmount()));
     }
 
     private CommissionRule rule(BigDecimal rate, Organizationtype type, OffsetDateTime from) {

@@ -3,20 +3,27 @@ package com.example.distrobackend.service;
 import com.example.distrobackend.Domain.entity.SettlementBatch;
 import com.example.distrobackend.Domain.entity.SupplierPayoutAttempt;
 import com.example.distrobackend.Domain.entity.SupplierSettlement;
+import com.example.distrobackend.Domain.entity.CustomerOrderShare;
+import com.example.distrobackend.Domain.enums.CustomerShareStatus;
 import com.example.distrobackend.Domain.enums.SettlementBatchStatus;
 import com.example.distrobackend.Domain.enums.SupplierPayoutAttemptStatus;
 import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.example.distrobackend.Domain.enums.RefundStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.dto.SettlementBatchResponse;
 import com.example.distrobackend.dto.SupplierSettlementAdminResponse;
+import com.example.distrobackend.dto.ResolveDarajaPayoutAttemptRequest;
+import com.example.distrobackend.security.AuthenticatedUser;
 import com.example.distrobackend.repository.SettlementBatchRepository;
 import com.example.distrobackend.repository.SupplierSettlementRepository;
 import com.example.distrobackend.repository.CheckoutPaymentRepository;
 import com.example.distrobackend.repository.PaymentDisputeRepository;
 import com.example.distrobackend.repository.PaymentRefundRepository;
 import com.example.distrobackend.repository.SupplierPayoutAttemptRepository;
+import com.example.distrobackend.repository.CustomerOrderShareRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,13 +46,15 @@ public class PaystackSettlementDispatchStore {
     private final PaymentRefundRepository refundRepository;
     private final FinancialLedgerService financialLedgerService;
     private final SupplierPayoutAttemptRepository attemptRepository;
+    private final CustomerOrderShareRepository customerOrderShareRepository;
+    private final ActivityAuditService activityAuditService;
 
     @Transactional
     public List<UUID> beginBatch(UUID batchId, String providerMode) {
         SettlementBatch batch = lockBatch(batchId);
-        if (!java.util.Objects.equals(providerMode, batch.getProviderMode())) {
+        if (batch.getProvider() == null || !java.util.Objects.equals(providerMode, batch.getProviderMode())) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                    "Settlement batch belongs to a different or unknown Paystack mode");
+                    "Settlement batch does not match this payout provider and mode");
         }
         if (batch.getStatus() != SettlementBatchStatus.APPROVED) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
@@ -53,13 +62,23 @@ public class PaystackSettlementDispatchStore {
         }
         List<SupplierSettlement> observed = settlementRepository
                 .findBySettlementBatch_IdOrderByCreatedAtAsc(batchId);
-        observed.stream().map(s -> s.getAllocation().getPayment().getId()).distinct().sorted()
+        observed.stream().filter(s -> s.getAllocation() != null)
+                .map(s -> s.getAllocation().getPayment().getId()).distinct().sorted()
                 .forEach(paymentId -> paymentRepository.findByIdForUpdate(paymentId)
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found")));
+        observed.stream().filter(s -> s.getCustomerOrderShare() != null)
+                .map(s -> s.getCustomerOrderShare().getId()).distinct().sorted()
+                .forEach(shareId -> customerOrderShareRepository.findByIdForUpdate(shareId)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer-order share not found")));
         List<SupplierSettlement> settlements = observed.stream()
                 .map(s -> settlementRepository.findByIdForUpdate(s.getId())
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found")))
                 .toList();
+        if (settlements.stream().anyMatch(settlement -> settlement.getProvider() != batch.getProvider()
+                || !java.util.Objects.equals(settlement.getProviderMode(), batch.getProviderMode()))) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "Every settlement must match its batch provider and TEST/LIVE mode");
+        }
         if (settlements.stream().anyMatch(this::hasOpenRefundOrDispute)) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
                     "A settlement in this batch is blocked by an open refund or payment dispute");
@@ -79,9 +98,16 @@ public class PaystackSettlementDispatchStore {
         }
         UUID batchId = observed.getSettlementBatch().getId();
         SettlementBatch batch = lockBatch(batchId);
-        UUID paymentId = observed.getAllocation().getPayment().getId();
-        com.example.distrobackend.Domain.entity.CheckoutPayment payment = paymentRepository.findByIdForUpdate(paymentId)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
+        com.example.distrobackend.Domain.entity.CheckoutPayment payment = null;
+        if (observed.getAllocation() != null) {
+            payment = paymentRepository.findByIdForUpdate(observed.getAllocation().getPayment().getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
+        } else if (observed.getCustomerOrderShare() != null) {
+            customerOrderShareRepository.findByIdForUpdate(observed.getCustomerOrderShare().getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer-order share not found"));
+        } else {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT, "Settlement has no supported source record");
+        }
         SupplierSettlement settlement = settlementRepository.findByIdForUpdate(settlementId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found"));
         if (!java.util.Objects.equals(providerMode, batch.getProviderMode())) {
@@ -130,13 +156,17 @@ public class PaystackSettlementDispatchStore {
         }
         if (!java.util.Objects.equals(providerMode, settlement.getBeneficiary().getProviderMode())) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                    "The payout beneficiary belongs to a different or unknown Paystack mode");
+                    "The payout beneficiary belongs to a different or unknown provider mode");
+        }
+        if (settlement.getBeneficiary().getProvider() != settlement.getProvider()) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "The payout beneficiary provider does not match the funds being settled");
         }
 
         int attemptNumber = Math.max(settlement.getPayoutAttempts(), attemptRepository
                 .findTopBySettlement_IdOrderByAttemptNumberDesc(settlementId)
                 .map(SupplierPayoutAttempt::getAttemptNumber).orElse(0)) + 1;
-        String reference = "lfp_" + settlementId.toString().replace("-", "") + "_" + attemptNumber;
+        String reference = "LF" + UUID.randomUUID().toString().replace("-", "").substring(0, 18);
         OffsetDateTime now = OffsetDateTime.now();
         SupplierPayoutAttempt payoutAttempt = new SupplierPayoutAttempt();
         payoutAttempt.setSettlement(settlement);
@@ -152,6 +182,7 @@ public class PaystackSettlementDispatchStore {
         // This method commits the attempt identity and PROCESSING state before the caller
         // sends the transfer request. A restart can then verify this exact reference.
         settlement.setPayoutReference(reference);
+        settlement.setProviderMode(providerMode);
         settlement.setStatus(SupplierSettlementStatus.PROCESSING);
         settlement.setPayoutAttempts(attemptNumber);
         settlement.setLastAttemptAt(now);
@@ -161,8 +192,207 @@ public class PaystackSettlementDispatchStore {
         batch.setStatus(SettlementBatchStatus.PROCESSING);
         batchRepository.save(batch);
         return new Attempt(settlement.getId(), batchId, attemptNumber, reference, providerMode,
+                settlement.getProvider(),
                 settlement.getAmount(), settlement.getCurrency(),
-                settlement.getBeneficiary().getProviderRecipientCode());
+                settlement.getBeneficiary().getProviderRecipientCode(),
+                settlement.getBeneficiary().getEncryptedDestination());
+    }
+
+    @Transactional
+    public void markDarajaAccepted(Attempt attempt, String conversationId) {
+        SettlementBatch batch = lockBatch(attempt.batchId());
+        SupplierSettlement settlement = settlementRepository.findByIdForUpdate(attempt.settlementId()).orElse(null);
+        SupplierPayoutAttempt payoutAttempt = attemptRepository
+                .findByProviderReferenceForUpdate(attempt.reference()).orElse(null);
+        if (settlement == null || payoutAttempt == null || settlement.getProvider() != PaymentProvider.DARAJA
+                || payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING) return;
+        payoutAttempt.setProviderTransferCode(conversationId);
+        settlement.setProviderTransferCode(conversationId);
+        settlement.setFailureReason("Daraja accepted the B2C request; waiting for its result callback");
+        attemptRepository.save(payoutAttempt);
+        settlementRepository.saveAndFlush(settlement);
+        refreshBatch(batch);
+    }
+
+    @Transactional
+    public void markOutcomeUnknown(Attempt attempt) {
+        SettlementBatch batch = lockBatch(attempt.batchId());
+        SupplierSettlement settlement = settlementRepository.findByIdForUpdate(attempt.settlementId()).orElse(null);
+        SupplierPayoutAttempt payoutAttempt = attemptRepository
+                .findByProviderReferenceForUpdate(attempt.reference()).orElse(null);
+        if (settlement == null || payoutAttempt == null
+                || payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING) return;
+        payoutAttempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+        payoutAttempt.setFailureReason("Daraja B2C outcome is unknown; query or callback reconciliation is required");
+        settlement.setFailureReason(payoutAttempt.getFailureReason());
+        attemptRepository.save(payoutAttempt);
+        settlementRepository.saveAndFlush(settlement);
+        refreshBatch(batch);
+    }
+
+    @Transactional
+    public void processDarajaB2cCallback(JsonNode payload, boolean timeout) {
+        JsonNode result = payload == null ? null : payload.path("Result");
+        String reference = result == null ? null : nullableText(result.path("OriginatorConversationID"));
+        if (reference == null || reference.isBlank()) {
+            throw new IllegalArgumentException("Daraja B2C callback has no originator reference");
+        }
+        SupplierPayoutAttempt observedAttempt = attemptRepository.findByProviderReference(reference).orElse(null);
+        if (observedAttempt == null) {
+            if (reference.startsWith("LF")) {
+                throw new IllegalStateException("Daraja payout attempt is not committed yet; retry callback processing");
+            }
+            return;
+        }
+        SupplierSettlement observedSettlement = observedAttempt.getSettlement();
+        if (observedSettlement.getSettlementBatch() == null) return;
+        SettlementBatch batch = lockBatch(observedSettlement.getSettlementBatch().getId());
+        SupplierSettlement settlement = settlementRepository.findByIdForUpdate(observedSettlement.getId()).orElse(null);
+        SupplierPayoutAttempt attempt = attemptRepository.findByProviderReferenceForUpdate(reference).orElse(null);
+        if (settlement == null || attempt == null || settlement.getProvider() != PaymentProvider.DARAJA
+                || (attempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING
+                    && attempt.getStatus() != SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN)) return;
+
+        String callbackConversationId = nullableText(result.path("ConversationID"));
+        if (callbackConversationId != null && settlement.getProviderTransferCode() != null
+                && !callbackConversationId.equals(settlement.getProviderTransferCode())) {
+            attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+            attempt.setFailureReason("Daraja result conversation did not match the accepted B2C request");
+            settlement.setFailureReason(attempt.getFailureReason());
+            attemptRepository.save(attempt);
+            settlementRepository.saveAndFlush(settlement);
+            refreshBatch(batch);
+            return;
+        }
+
+        if (timeout) {
+            attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+            attempt.setFailureReason("Daraja B2C timed out; payout status remains unresolved");
+            settlement.setFailureReason(attempt.getFailureReason());
+        } else {
+            if (!result.hasNonNull("ResultCode")) {
+                attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+                attempt.setFailureReason("Daraja result callback did not contain a conclusive result code");
+                settlement.setFailureReason(attempt.getFailureReason());
+                attemptRepository.save(attempt);
+                settlementRepository.saveAndFlush(settlement);
+                refreshBatch(batch);
+                return;
+            }
+            int resultCode = result.path("ResultCode").asInt(-1);
+            if (resultCode != 0) {
+                attempt.setStatus(SupplierPayoutAttemptStatus.FAILED);
+                attempt.setFailureReason(result.path("ResultDesc").asText("Daraja reported a failed B2C payout"));
+                attempt.setCompletedAt(OffsetDateTime.now());
+                if (reference.equals(settlement.getPayoutReference())) {
+                    settlement.setStatus(SupplierSettlementStatus.FAILED);
+                    settlement.setFailureReason(attempt.getFailureReason());
+                }
+            } else {
+                JsonNode parameters = result.path("ResultParameters").path("ResultParameter");
+                String amountValue = parameterValue(parameters, "TransactionAmount");
+                String receipt = parameterValue(parameters, "TransactionReceipt");
+                BigDecimal actualAmount;
+                try {
+                    actualAmount = amountValue == null ? null : new BigDecimal(amountValue);
+                } catch (NumberFormatException ex) {
+                    actualAmount = null;
+                }
+                if (actualAmount == null || actualAmount.compareTo(attempt.getAmount()) != 0
+                        || receipt == null || receipt.isBlank()) {
+                    attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+                    attempt.setFailureReason("Daraja result amount/receipt is missing or mismatched");
+                    settlement.setFailureReason(attempt.getFailureReason());
+                } else {
+                    financialLedgerService.recordSupplierPayout(settlement, attempt.getAttemptNumber(), reference);
+                    attempt.setStatus(SupplierPayoutAttemptStatus.SUCCEEDED);
+                    attempt.setProviderTransferCode(receipt);
+                    attempt.setCompletedAt(OffsetDateTime.now());
+                    attempt.setFailureReason(null);
+                    settlement.setStatus(SupplierSettlementStatus.SETTLED);
+                    settlement.setProviderTransferCode(receipt);
+                    settlement.setSettledAt(OffsetDateTime.now());
+                    settlement.setFailureReason(null);
+                }
+            }
+        }
+        attemptRepository.save(attempt);
+        settlementRepository.saveAndFlush(settlement);
+        refreshBatch(batch);
+    }
+
+    /** Resolves a missing Daraja callback only after an operator checks Safaricom evidence. */
+    @Transactional
+    public void manuallyResolveDarajaAttempt(AuthenticatedUser actor, UUID settlementId, UUID attemptId,
+                                             ResolveDarajaPayoutAttemptRequest request) {
+        if (actor == null || actor.role() != com.example.distrobackend.Domain.enums.UserRole.SUPER_ADMIN) {
+            throw new ApiException(ErrorCode.ACCESS_DENIED);
+        }
+        SupplierPayoutAttempt observed = attemptRepository.findById(attemptId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Payout attempt not found"));
+        SupplierSettlement observedSettlement = observed.getSettlement();
+        if (!observedSettlement.getId().equals(settlementId)) {
+            throw new ApiException(ErrorCode.NOT_FOUND, "Payout attempt not found for this settlement");
+        }
+        SettlementBatch batch = observedSettlement.getSettlementBatch() == null ? null
+                : lockBatch(observedSettlement.getSettlementBatch().getId());
+        SupplierSettlement settlement = settlementRepository.findByIdForUpdate(observedSettlement.getId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found"));
+        SupplierPayoutAttempt attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Payout attempt not found"));
+        if (settlement.getProvider() != PaymentProvider.DARAJA
+                || attempt.getStatus() != SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN
+                || settlement.getStatus() != SupplierSettlementStatus.PROCESSING) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "Only an unresolved Daraja B2C attempt can be manually reconciled");
+        }
+        String outcome = request.outcome().trim();
+        if ("CONFIRMED_NOT_PAID".equals(outcome) && !request.confirmedNoFundsMoved()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST,
+                    "Confirm that Safaricom evidence shows no funds moved before closing this payout as failed");
+        }
+        String evidence = request.evidenceReference().trim();
+        String note = request.note().trim();
+        OffsetDateTime now = OffsetDateTime.now();
+        attempt.setCompletedAt(now);
+        attempt.setLastStatusCheckAt(now);
+        if ("CONFIRMED_PAID".equals(outcome)) {
+            attempt.setStatus(SupplierPayoutAttemptStatus.SUCCEEDED);
+            attempt.setProviderTransferCode(evidence);
+            attempt.setFailureReason("Manually reconciled by Super Admin; evidence: " + evidence + "; " + note);
+            settlement.setStatus(SupplierSettlementStatus.SETTLED);
+            settlement.setProviderTransferCode(evidence);
+            settlement.setSettledAt(now);
+            settlement.setFailureReason(attempt.getFailureReason());
+            financialLedgerService.recordSupplierPayout(settlement, attempt.getAttemptNumber(),
+                    attempt.getProviderReference());
+        } else {
+            attempt.setStatus(SupplierPayoutAttemptStatus.FAILED);
+            attempt.setFailureReason("Safaricom confirmed no payout; evidence: " + evidence + "; " + note);
+            settlement.setStatus(SupplierSettlementStatus.FAILED);
+            settlement.setFailureReason(attempt.getFailureReason());
+        }
+        attemptRepository.save(attempt);
+        settlementRepository.saveAndFlush(settlement);
+        if (batch != null) refreshBatch(batch);
+        activityAuditService.record(actor.userId(), "DARAJA_PAYOUT_MANUALLY_RECONCILED",
+                "SUPPLIER_PAYOUT_ATTEMPT", attempt.getId(),
+                outcome + " using Safaricom evidence " + evidence + ": " + note, true);
+    }
+
+    private static String parameterValue(JsonNode parameters, String key) {
+        if (parameters == null || !parameters.isArray()) return null;
+        for (JsonNode parameter : parameters) {
+            if (key.equals(nullableText(parameter.path("Key")))) {
+                JsonNode value = parameter.get("Value");
+                return nullableText(value);
+            }
+        }
+        return null;
+    }
+
+    private static String nullableText(JsonNode node) {
+        return node == null || node.isNull() || node.isMissingNode() ? null : node.asText();
     }
 
     @Transactional
@@ -341,6 +571,7 @@ public class PaystackSettlementDispatchStore {
         SupplierPayoutAttempt observed = attemptRepository.findById(attemptId).orElse(null);
         if (observed == null) return Optional.empty();
         SupplierSettlement observedSettlement = observed.getSettlement();
+        if (observedSettlement.getProvider() != PaymentProvider.PAYSTACK) return Optional.empty();
         SettlementBatch batch = observedSettlement.getSettlementBatch();
         if (batch == null) return Optional.empty();
         lockBatch(batch.getId());
@@ -365,11 +596,12 @@ public class PaystackSettlementDispatchStore {
         if (observedAttempt == null) return;
         UUID settlementId = observedAttempt.getSettlement().getId();
         SupplierSettlement observedSettlement = settlementRepository.findById(settlementId).orElse(null);
-        if (observedSettlement == null || observedSettlement.getSettlementBatch() == null) return;
+        if (observedSettlement == null || observedSettlement.getProvider() != PaymentProvider.PAYSTACK
+                || observedSettlement.getSettlementBatch() == null) return;
         SettlementBatch batch = lockBatch(observedSettlement.getSettlementBatch().getId());
         SupplierSettlement settlement = settlementRepository.findByIdForUpdate(settlementId).orElse(null);
         SupplierPayoutAttempt attempt = attemptRepository.findByProviderReferenceForUpdate(reference).orElse(null);
-        if (settlement == null || attempt == null
+        if (settlement == null || settlement.getProvider() != PaymentProvider.PAYSTACK || attempt == null
                 || (attempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING
                 && attempt.getStatus() != SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN)) return;
         attempt.setStatus(SupplierPayoutAttemptStatus.FAILED);
@@ -432,6 +664,13 @@ public class PaystackSettlementDispatchStore {
     }
 
     private boolean hasOpenRefundOrDispute(SupplierSettlement settlement) {
+        if (settlement.getAllocation() == null) {
+            if (settlement.getCustomerOrderShare() == null) return true;
+            CustomerOrderShare share = customerOrderShareRepository.findByIdForUpdate(
+                            settlement.getCustomerOrderShare().getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer-order share not found"));
+            return share.getStatus() != CustomerShareStatus.CLEARED;
+        }
         com.example.distrobackend.Domain.entity.CheckoutPayment payment = paymentRepository
                 .findByIdForUpdate(settlement.getAllocation().getPayment().getId())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
@@ -440,6 +679,7 @@ public class PaystackSettlementDispatchStore {
 
     private boolean hasOpenRefundOrDispute(SupplierSettlement settlement,
                                            com.example.distrobackend.Domain.entity.CheckoutPayment payment) {
+        if (payment == null) return hasOpenRefundOrDispute(settlement);
         boolean openDispute = disputeRepository.existsUnclearedForPaymentOrReference(
                 payment.getId(), payment.getProviderReference());
         boolean openRefund = refundRepository.existsByPayment_IdAndStatusIn(payment.getId(),
@@ -456,8 +696,8 @@ public class PaystackSettlementDispatchStore {
     }
 
     public record Attempt(UUID settlementId, UUID batchId, int attemptNumber, String reference, String providerMode,
-                          BigDecimal amount,
-                          String currency, String recipientCode) {}
+                          PaymentProvider provider, BigDecimal amount, String currency, String recipientCode,
+                          String encryptedDestination) {}
 
     public record AttemptVerification(String reference, UUID settlementId, UUID batchId) {}
 }

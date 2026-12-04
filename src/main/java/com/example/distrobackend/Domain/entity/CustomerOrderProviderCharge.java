@@ -1,7 +1,10 @@
 package com.example.distrobackend.Domain.entity;
 
+import com.example.distrobackend.Domain.enums.PaymentProvider;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
@@ -44,7 +47,17 @@ public class CustomerOrderProviderCharge {
     private BigDecimal amount;
 
     @Column(nullable = false, length = 20)
-    private String payer = "UNDECIDED";
+    private String payer = "PLATFORM";
+
+    @Enumerated(jakarta.persistence.EnumType.STRING)
+    @Column(name = "provider", length = 20)
+    private PaymentProvider provider;
+
+    @Column(name = "provider_mode", length = 8)
+    private String providerMode;
+
+    @Column(name = "calculation_source", nullable = false, length = 30)
+    private String calculationSource = "NOT_REPORTED";
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

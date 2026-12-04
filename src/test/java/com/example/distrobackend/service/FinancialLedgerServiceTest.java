@@ -70,6 +70,45 @@ class FinancialLedgerServiceTest {
     }
 
     @Test
+    void providerReportedFeeIsPlatformExpenseAndDoesNotReduceSellerPayable() {
+        FinancialLedgerService service = new FinancialLedgerService(
+                accountRepository, journalRepository, entryRepository, commissionRuleService);
+        Organization distributor = new Organization();
+        distributor.setId(UUID.randomUUID());
+        distributor.setName("Distributor");
+        distributor.setType(Organizationtype.DISTRIBUTOR);
+        UUID sourceId = UUID.randomUUID();
+        when(journalRepository.findBySourceTypeAndSourceIdAndEventType(any(), any(), any()))
+                .thenReturn(Optional.empty());
+        when(accountRepository.findPlatformAccount(any(), eq("KES")))
+                .thenAnswer(invocation -> Optional.of(account(invocation.getArgument(0))));
+        when(accountRepository.findOrganizationAccount(any(), eq("KES"), eq(distributor.getId())))
+                .thenReturn(Optional.of(account(LedgerAccountType.ORGANIZATION_PAYABLE)));
+        when(commissionRuleService.resolve(eq(Organizationtype.DISTRIBUTOR), eq("KES"), any()))
+                .thenReturn(new CommissionRuleService.CommissionDecision(
+                        UUID.randomUUID(), new BigDecimal("3.00"), BigDecimal.ZERO, "KES"));
+
+        FinancialLedgerService.FinancialBreakdown result = service.recordCapturedPayment(
+                "CHECKOUT_ALLOCATION", sourceId, distributor, new BigDecimal("100.00"),
+                new BigDecimal("2.50"), "KES", com.example.distrobackend.Domain.enums.PaymentProvider.PAYSTACK,
+                "TEST", false);
+
+        assertThat(result.supplierAmount()).isEqualByComparingTo("97.00");
+        assertThat(result.providerFee()).isEqualByComparingTo("2.50");
+        ArgumentCaptor<LedgerJournal> journals = ArgumentCaptor.forClass(LedgerJournal.class);
+        verify(journalRepository, times(2)).save(journals.capture());
+        assertThat(journals.getAllValues()).anySatisfy(journal -> {
+            assertThat(journal.getEventType()).isEqualTo("PROVIDER_FEE_DEDUCTED");
+            assertThat(journal.getProviderMode()).isEqualTo("TEST");
+            assertThat(journal.getEntries()).anySatisfy(entry -> {
+                assertThat(entry.getAccount().getAccountType()).isEqualTo(LedgerAccountType.PAYMENT_PROCESSING_EXPENSE);
+                assertThat(entry.getDirection()).isEqualTo(LedgerEntryDirection.DEBIT);
+                assertThat(entry.getAmount()).isEqualByComparingTo("2.50");
+            });
+        });
+    }
+
+    @Test
     void doesNotCreateASecondJournalForTheSamePaymentEvent() {
         FinancialLedgerService service = new FinancialLedgerService(
                 accountRepository, journalRepository, entryRepository, commissionRuleService);

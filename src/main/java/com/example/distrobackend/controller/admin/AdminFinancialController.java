@@ -18,7 +18,9 @@ import com.example.distrobackend.dto.UpdatePaymentDisputeReviewRequest;
 import com.example.distrobackend.dto.FinancialReconciliationItem;
 import com.example.distrobackend.dto.ProviderTransactionMatchPage;
 import com.example.distrobackend.dto.ReassignSettlementBeneficiaryRequest;
+import com.example.distrobackend.dto.ResolveDarajaPayoutAttemptRequest;
 import com.example.distrobackend.Domain.enums.PaymentDisputeStatus;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
 import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
 import com.example.distrobackend.Domain.enums.ProviderWebhookStatus;
 import com.example.distrobackend.service.ProviderWebhookInboxService;
@@ -115,8 +117,9 @@ public class AdminFinancialController {
     public Page<SupplierSettlementAdminResponse> settlements(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @RequestParam(required = false) SupplierSettlementStatus status,
+            @RequestParam(required = false) PaymentProvider provider,
             Pageable pageable) {
-        return paystackSettlementService.listSettlements(actor, status, pageable);
+        return paystackSettlementService.listSettlements(actor, status, provider, pageable);
     }
 
     @GetMapping("/settlements/{settlementId}/attempts")
@@ -125,6 +128,16 @@ public class AdminFinancialController {
             @PathVariable UUID settlementId,
             Pageable pageable) {
         return paystackSettlementService.listPayoutAttempts(actor, settlementId, pageable);
+    }
+
+    @PostMapping("/settlements/{settlementId}/attempts/{attemptId}/resolve-daraja")
+    public void resolveDarajaPayoutAttempt(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @PathVariable UUID settlementId,
+            @PathVariable UUID attemptId,
+            @Valid @RequestBody ResolveDarajaPayoutAttemptRequest request) {
+        // Ensure the attempt belongs to the settlement named in the route.
+        paystackSettlementService.manuallyResolveDarajaAttempt(actor, settlementId, attemptId, request);
     }
 
     @GetMapping("/settlement-batches")

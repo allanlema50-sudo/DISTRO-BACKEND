@@ -264,7 +264,7 @@ class PaymentServiceTest {
         assertThat(payment.getProvider()).isEqualTo(PaymentProvider.DARAJA);
         assertThat(payment.getProviderReference()).isNull();
         assertThat(payment.getProviderAuthorizationUrl()).isNull();
-        assertThat(payment.getProviderMode()).isNull();
+        assertThat(payment.getProviderMode()).isEqualTo("UNKNOWN");
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
     }
 

@@ -14,6 +14,7 @@ public class PaymentMapper {
                 payment.getInitiatedAt(), payment.getConfirmedAt(), "CUSTOMER_ORDER",
                 payment.getProvider() == null ? "DARAJA" : payment.getProvider().name(), payment.getCurrency(),
                 payment.getFailureReason(), payment.getProviderMode(), payment.getProviderReference(),
-                payment.getProviderAuthorizationUrl());
+                payment.getProviderAuthorizationUrl(), payment.getProviderFeeAmount(),
+                payment.getProviderFeeAmount() == null ? "NOT_REPORTED" : "PROVIDER_REPORTED");
     }
 }

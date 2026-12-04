@@ -14,14 +14,23 @@ public final class CustomerOrderShareMath {
 
     public static Split split(BigDecimal goods, BigDecimal delivery, BigDecimal ratePercent, int scale) {
         BigDecimal normalizedGoods = goods.setScale(scale, RoundingMode.UNNECESSARY);
-        BigDecimal normalizedDelivery = delivery.setScale(scale, RoundingMode.UNNECESSARY);
         BigDecimal fee = normalizedGoods.multiply(ratePercent)
                 .divide(new BigDecimal("100"), scale, RoundingMode.HALF_UP);
-        BigDecimal goodsShare = normalizedGoods.subtract(fee);
+        return splitWithFee(normalizedGoods, delivery, fee, scale);
+    }
+
+    public static Split splitWithFee(BigDecimal goods, BigDecimal delivery, BigDecimal fee, int scale) {
+        BigDecimal normalizedGoods = goods.setScale(scale, RoundingMode.UNNECESSARY);
+        BigDecimal normalizedDelivery = delivery.setScale(scale, RoundingMode.UNNECESSARY);
+        BigDecimal normalizedFee = fee.setScale(scale, RoundingMode.UNNECESSARY);
+        if (normalizedFee.signum() < 0 || normalizedFee.compareTo(normalizedGoods) > 0) {
+            throw new IllegalArgumentException("fee must be between zero and the goods amount");
+        }
+        BigDecimal goodsShare = normalizedGoods.subtract(normalizedFee);
         BigDecimal paid = normalizedGoods.add(normalizedDelivery);
-        if (fee.add(goodsShare).add(normalizedDelivery).compareTo(paid) != 0) {
+        if (normalizedFee.add(goodsShare).add(normalizedDelivery).compareTo(paid) != 0) {
             throw new IllegalStateException("Customer order shares do not add up to the amount paid");
         }
-        return new Split(fee, goodsShare, normalizedDelivery, paid);
+        return new Split(normalizedFee, goodsShare, normalizedDelivery, paid);
     }
 }

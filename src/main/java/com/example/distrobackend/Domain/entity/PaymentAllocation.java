@@ -22,6 +22,8 @@ public class PaymentAllocation {
  @Column(name="commission", nullable=false, precision=14, scale=2) private BigDecimal commission=BigDecimal.ZERO;
  @Column(name="supplier_amount", nullable=false, precision=14, scale=2) private BigDecimal supplierAmount;
  @Column(name="demo", nullable=false) private boolean demo;
+ @Column(name="provider_mode", length=8) private String providerMode;
+ @Column(name="provider_fee_status", nullable=false, length=24) private String providerFeeStatus="NOT_REPORTED";
 
  @Column(name="currency", nullable=false, length=3) private String currency="KES";
  @CreationTimestamp @Column(name="created_at", nullable=false, updatable=false) private OffsetDateTime createdAt;

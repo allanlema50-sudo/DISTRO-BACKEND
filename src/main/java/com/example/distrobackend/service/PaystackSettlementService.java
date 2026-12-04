@@ -34,6 +34,9 @@ public class PaystackSettlementService {
     private final PaymentRefundRepository paymentRefundRepository;
     private final PaystackSettlementDispatchStore dispatchStore;
     private final PurchaseOrderShipmentRepository purchaseOrderShipmentRepository;
+    private final SensitiveDestinationCipher destinationCipher;
+    private final DarajaB2cPayoutProvider darajaB2cPayoutProvider;
+    private final CustomerOrderShareRepository customerOrderShareRepository;
 
     @Value("${logiflow.settlements.delivery-hold-days:7}")
     private int deliveryHoldDays = 7;
@@ -67,11 +70,27 @@ public class PaystackSettlementService {
                     "Confirm the payout destination details before submitting");
         }
         PayoutMethod method = parseMethod(request.method());
+        PaymentProvider provider = parseBeneficiaryProvider(request.provider());
         String currency = normalizeCurrency(request.currency());
         String accountName = requireText(request.accountName(), "accountName");
         String accountNumber;
         String bankCode = clean(request.bankCode());
-        if (method == PayoutMethod.BANK_ACCOUNT) {
+        String providerMode;
+        String encryptedDestination = null;
+        PaystackPaymentService.Recipient recipient = null;
+        if (provider == PaymentProvider.DARAJA) {
+            if (method != PayoutMethod.MOBILE_MONEY) {
+                throw new ApiException(ErrorCode.BAD_REQUEST,
+                        "Daraja B2C supports M-Pesa mobile destinations only; bank accounts require Paystack");
+            }
+            if (!darajaB2cPayoutProvider.enabled()) {
+                throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED, "Daraja B2C payouts are disabled");
+            }
+            accountNumber = normalizeMobile(request.mobileNumber());
+            providerMode = darajaB2cPayoutProvider.mode();
+            bankCode = null;
+            encryptedDestination = destinationCipher.encrypt(accountNumber);
+        } else if (method == PayoutMethod.BANK_ACCOUNT) {
             accountNumber = requireDigits(request.accountNumber(), "accountNumber");
             PaystackPaymentService.DestinationOption bank = findDestinationOption(
                     paystackPaymentService.listBankDestinations(currency), bankCode);
@@ -83,39 +102,43 @@ public class PaystackSettlementService {
             }
             accountName = resolved.accountName();
             bankCode = bank.code();
+            providerMode = paystackPaymentService.mode();
         } else {
             accountNumber = normalizeMobile(request.mobileNumber());
-            PaystackPaymentService.DestinationOption provider = findDestinationOption(
+            PaystackPaymentService.DestinationOption mobileProvider = findDestinationOption(
                     paystackPaymentService.listMobileMoneyDestinations(currency), bankCode);
-            bankCode = provider.code();
+            bankCode = mobileProvider.code();
+            providerMode = paystackPaymentService.mode();
         }
         Organization organization = organizationRepository.findByIdForUpdate(actor.organizationId())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Organization not found"));
         if (!beneficiaryReviewRequired && beneficiaryRepository
-                .findByOrganization_IdAndStatusAndCurrency(organization.getId(),
-                        PayoutBeneficiaryStatus.ACTIVE, currency).isPresent()) {
+                .findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(organization.getId(),
+                        PayoutBeneficiaryStatus.ACTIVE, currency, provider, providerMode).isPresent()) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "The organization already has an active payout beneficiary for this currency");
         }
-        PaystackPaymentService.Recipient recipient;
-        try {
-            recipient = paystackPaymentService.createRecipient(
-                    method, accountName, accountNumber, bankCode, currency, clean(request.email()));
-        } catch (PaystackPaymentService.ProviderOutcomeUnknownException ex) {
-            throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
-                    "Paystack recipient creation could not be confirmed; check Paystack before submitting again");
+        if (provider == PaymentProvider.PAYSTACK) {
+            try {
+                recipient = paystackPaymentService.createRecipient(
+                        method, accountName, accountNumber, bankCode, currency, clean(request.email()));
+            } catch (PaystackPaymentService.ProviderOutcomeUnknownException ex) {
+                throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
+                        "Paystack recipient creation could not be confirmed; check Paystack before submitting again");
+            }
         }
 
         PayoutBeneficiary beneficiary = new PayoutBeneficiary();
         beneficiary.setOrganization(organization);
         beneficiary.setMethod(method);
-        beneficiary.setProvider(PaymentProvider.PAYSTACK);
-        beneficiary.setProviderMode(paystackPaymentService.mode());
+        beneficiary.setProvider(provider);
+        beneficiary.setProviderMode(providerMode);
         beneficiary.setCurrency(currency);
         beneficiary.setAccountName(accountName);
         beneficiary.setAccountMask(mask(accountNumber));
         beneficiary.setBankCode(bankCode);
-        beneficiary.setProviderRecipientCode(recipient.recipientCode());
+        beneficiary.setProviderRecipientCode(recipient == null ? null : recipient.recipientCode());
+        beneficiary.setEncryptedDestination(encryptedDestination);
         beneficiary.setStatus(beneficiaryReviewRequired
                 ? PayoutBeneficiaryStatus.PENDING_REVIEW : PayoutBeneficiaryStatus.ACTIVE);
         beneficiary.setCreatedBy(userRepository.getReferenceById(actor.userId()));
@@ -123,6 +146,46 @@ public class PaystackSettlementService {
                 ? "Submitted for platform review"
                 : "Provider destination created; organization administrator confirmed the details");
         return PayoutBeneficiaryResponse.from(beneficiaryRepository.save(beneficiary));
+    }
+
+    /**
+     * Replaces an organization's payout destination while retaining the old record
+     * for audit/history. Existing in-flight settlements must finish before a
+     * destination can be replaced, so an approved payout cannot silently change.
+     */
+    @Transactional
+    public PayoutBeneficiaryResponse replaceOwnBeneficiary(AuthenticatedUser actor, UUID beneficiaryId,
+                                                           CreatePayoutBeneficiaryRequest request) {
+        requireOrganizationAdmin(actor);
+        PayoutBeneficiary current = beneficiaryRepository
+                .findByIdAndOrganizationForUpdate(beneficiaryId, actor.organizationId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Payout beneficiary not found"));
+        if (settlementRepository.existsByBeneficiary_IdAndStatusIn(beneficiaryId,
+                List.of(SupplierSettlementStatus.PENDING, SupplierSettlementStatus.PROCESSING))) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "This destination is attached to an unsettled payout; resolve it before changing details");
+        }
+        current.setStatus(PayoutBeneficiaryStatus.SUSPENDED);
+        current.setReviewNote("Replaced by an organization administrator");
+        beneficiaryRepository.saveAndFlush(current);
+        return createBeneficiary(actor, request);
+    }
+
+    @Transactional
+    public void suspendOwnBeneficiary(AuthenticatedUser actor, UUID beneficiaryId) {
+        requireOrganizationAdmin(actor);
+        PayoutBeneficiary beneficiary = beneficiaryRepository
+                .findByIdAndOrganizationForUpdate(beneficiaryId, actor.organizationId())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Payout beneficiary not found"));
+        if (settlementRepository.existsByBeneficiary_IdAndStatusIn(beneficiaryId,
+                List.of(SupplierSettlementStatus.PENDING, SupplierSettlementStatus.PROCESSING))) {
+            throw new ApiException(ErrorCode.CONFLICT,
+                    "This destination is attached to an unsettled payout; resolve it before removing it");
+        }
+        if (beneficiary.getStatus() == PayoutBeneficiaryStatus.SUSPENDED) return;
+        beneficiary.setStatus(PayoutBeneficiaryStatus.SUSPENDED);
+        beneficiary.setReviewNote("Suspended by an organization administrator");
+        beneficiaryRepository.save(beneficiary);
     }
 
     @Transactional(readOnly = true)
@@ -138,8 +201,24 @@ public class PaystackSettlementService {
     @Transactional(readOnly = true)
     public List<PayoutDestinationOptionResponse> listMobileMoneyDestinations(
             AuthenticatedUser actor, String currency) {
+        return listMobileMoneyDestinations(actor, currency, PaymentProvider.PAYSTACK);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PayoutDestinationOptionResponse> listMobileMoneyDestinations(
+            AuthenticatedUser actor, String currency, PaymentProvider provider) {
         requireOrganizationAdmin(actor);
         String normalizedCurrency = normalizeCurrency(currency);
+        if (provider == PaymentProvider.DARAJA) {
+            if (!darajaB2cPayoutProvider.enabled()) {
+                throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED, "Daraja B2C payouts are disabled");
+            }
+            return List.of(new PayoutDestinationOptionResponse("Safaricom M-Pesa", "MPESA", normalizedCurrency,
+                    "mobile_money", true));
+        }
+        if (provider != PaymentProvider.PAYSTACK) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "provider must be PAYSTACK or DARAJA");
+        }
         return paystackPaymentService.listMobileMoneyDestinations(normalizedCurrency).stream()
                 .map(option -> new PayoutDestinationOptionResponse(option.name(), option.code(),
                         option.currency(), option.type(), option.active()))
@@ -183,9 +262,9 @@ public class PaystackSettlementService {
         if (Boolean.TRUE.equals(request.approve())) {
             organizationRepository.findByIdForUpdate(beneficiary.getOrganization().getId())
                     .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Organization not found"));
-            beneficiaryRepository.findByOrganization_IdAndStatusAndCurrency(
+            beneficiaryRepository.findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
                             beneficiary.getOrganization().getId(), PayoutBeneficiaryStatus.ACTIVE,
-                            beneficiary.getCurrency())
+                            beneficiary.getCurrency(), beneficiary.getProvider(), beneficiary.getProviderMode())
                     .filter(existing -> !existing.getId().equals(beneficiaryId))
                     .ifPresent(existing -> {
                         throw new ApiException(ErrorCode.CONFLICT,
@@ -205,10 +284,15 @@ public class PaystackSettlementService {
     @Transactional(readOnly = true)
     public Page<SupplierSettlementAdminResponse> listSettlements(AuthenticatedUser actor,
                                                                  SupplierSettlementStatus status,
+                                                                 PaymentProvider provider,
                                                                  Pageable pageable) {
         requirePlatformAdmin(actor);
         SupplierSettlementStatus requested = status == null ? SupplierSettlementStatus.PENDING : status;
-        return settlementRepository.findByStatusOrderByCreatedAtAsc(requested, pageable)
+        Page<SupplierSettlement> settlements = provider == null
+                ? settlementRepository.findByStatusOrderByCreatedAtDescIdDesc(requested, pageable)
+                : settlementRepository.findByStatusAndProviderOrderByCreatedAtDescIdDesc(
+                        requested, provider, pageable);
+        return settlements
                 .map(SupplierSettlementAdminResponse::from);
     }
 
@@ -238,35 +322,60 @@ public class PaystackSettlementService {
         if (observedSettlements.size() != ids.size()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found");
         }
-        observedSettlements.stream().map(s -> s.getAllocation().getPayment().getId()).distinct().sorted()
+        observedSettlements.stream().filter(s -> s.getAllocation() != null)
+                .map(s -> s.getAllocation().getPayment().getId()).distinct().sorted()
                 .forEach(paymentId -> checkoutPaymentRepository.findByIdForUpdate(paymentId)
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found")));
+        observedSettlements.stream().filter(s -> s.getCustomerOrderShare() != null)
+                .map(s -> s.getCustomerOrderShare().getId()).distinct().sorted()
+                .forEach(shareId -> customerOrderShareRepository.findByIdForUpdate(shareId)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer-order share not found")));
         List<SupplierSettlement> settlements = ids.stream()
                 .map(id -> settlementRepository.findByIdForUpdate(id)
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found")))
                 .toList();
         String currency = null;
+        PaymentProvider payoutProvider = null;
+        String payoutMode = null;
         BigDecimal total = BigDecimal.ZERO;
         for (SupplierSettlement settlement : settlements) {
             validateBatchCandidate(settlement);
+            PaymentProvider collectionProvider = settlement.getCollectionProvider();
+            if (collectionProvider != PaymentProvider.PAYSTACK && collectionProvider != PaymentProvider.DARAJA) {
+                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                        "Only real Paystack or Daraja collections can fund organization payouts");
+            }
+            String expectedMode = providerMode(collectionProvider);
+            if (!Objects.equals(settlement.getCollectionProviderMode(), expectedMode)) {
+                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                        "Payouts must use the same provider environment as the verified collection");
+            }
+            if (payoutProvider == null) {
+                payoutProvider = collectionProvider;
+                payoutMode = expectedMode;
+            } else if (payoutProvider != collectionProvider || !Objects.equals(payoutMode, expectedMode)) {
+                throw new ApiException(ErrorCode.BAD_REQUEST,
+                        "A settlement batch cannot mix payout providers or TEST/LIVE modes");
+            }
             if (currency == null) currency = normalizeCurrency(settlement.getCurrency());
             if (!currency.equalsIgnoreCase(settlement.getCurrency())) {
                 throw new ApiException(ErrorCode.BAD_REQUEST, "A settlement batch cannot mix currencies");
             }
             PayoutBeneficiary beneficiary = beneficiaryRepository
-                    .findByOrganization_IdAndStatusAndCurrency(settlement.getSupplierOrganization().getId(),
-                            PayoutBeneficiaryStatus.ACTIVE, currency)
+                    .findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                            settlement.getSupplierOrganization().getId(), PayoutBeneficiaryStatus.ACTIVE,
+                            currency, collectionProvider, expectedMode)
                     .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT,
-                            "Supplier organization has no active payout beneficiary"));
-            requireBeneficiaryMode(beneficiary, paystackPaymentService.mode());
+                            "Supplier organization has no active payout destination for the collection provider and mode"));
             settlement.setBeneficiary(beneficiary);
-            settlement.setProvider(PaymentProvider.PAYSTACK);
+            settlement.setProvider(collectionProvider);
+            settlement.setProviderMode(expectedMode);
             settlement.setPayoutReference("lf_settlement_" + UUID.randomUUID().toString().replace("-", ""));
             total = total.add(settlement.getAmount());
         }
         SettlementBatch batch = new SettlementBatch();
-        batch.setProvider(PaymentProvider.PAYSTACK);
-        batch.setProviderMode(paystackPaymentService.mode());
+        batch.setProvider(payoutProvider);
+        batch.setProviderMode(payoutMode);
         batch.setExecutionMode("MANUAL");
         batch.setStatus(SettlementBatchStatus.PENDING_APPROVAL);
         batch.setCurrency(currency);
@@ -303,8 +412,10 @@ public class PaystackSettlementService {
 
     public SettlementBatchResponse executeBatch(AuthenticatedUser actor, UUID batchId) {
         requirePlatformAdmin(actor);
-        requireTransfersEnabled();
-        List<UUID> settlementIds = dispatchStore.beginBatch(batchId, paystackPaymentService.mode());
+        SettlementBatchResponse observedBatch = dispatchStore.getBatch(batchId);
+        PaymentProvider provider = parseProvider(observedBatch.provider());
+        requireTransfersEnabled(provider);
+        List<UUID> settlementIds = dispatchStore.beginBatch(batchId, observedBatch.providerMode());
         settlementIds.forEach(id -> dispatchAttempt(id, false));
         return dispatchStore.finishBatch(batchId);
     }
@@ -315,15 +426,16 @@ public class PaystackSettlementService {
         requireTestAutomation();
         SupplierSettlement observed = settlementRepository.findById(settlementId).orElse(null);
         if (observed == null || observed.getSettlementBatch() != null) return null;
-        UUID paymentId = observed.getAllocation().getPayment().getId();
-        checkoutPaymentRepository.findByIdForUpdate(paymentId)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
+        if (observed.getCollectionProvider() != PaymentProvider.PAYSTACK
+                || !"TEST".equals(observed.getCollectionProviderMode())) return null;
+        lockSettlementSource(observed);
         SupplierSettlement settlement = settlementRepository.findByIdForUpdate(settlementId).orElse(null);
         if (settlement == null || settlement.getSettlementBatch() != null) return null;
         validateBatchCandidate(settlement);
         PayoutBeneficiary beneficiary = beneficiaryRepository
-                .findByOrganization_IdAndStatusAndCurrency(settlement.getSupplierOrganization().getId(),
-                        PayoutBeneficiaryStatus.ACTIVE, normalizeCurrency(settlement.getCurrency()))
+                .findByOrganization_IdAndStatusAndCurrencyAndProviderAndProviderMode(
+                        settlement.getSupplierOrganization().getId(), PayoutBeneficiaryStatus.ACTIVE,
+                        normalizeCurrency(settlement.getCurrency()), PaymentProvider.PAYSTACK, "TEST")
                 .orElse(null);
         if (beneficiary == null) return null;
         requireBeneficiaryMode(beneficiary, "TEST");
@@ -343,6 +455,7 @@ public class PaystackSettlementService {
 
         settlement.setBeneficiary(beneficiary);
         settlement.setProvider(PaymentProvider.PAYSTACK);
+        settlement.setProviderMode("TEST");
         settlement.setSettlementBatch(batch);
         settlementRepository.saveAndFlush(settlement);
         return batch.getId();
@@ -359,7 +472,8 @@ public class PaystackSettlementService {
 
     public SupplierSettlementAdminResponse retrySettlement(AuthenticatedUser actor, UUID settlementId) {
         requirePlatformAdmin(actor);
-        requireTransfersEnabled();
+        SupplierSettlementAdminResponse observed = dispatchStore.getSettlement(settlementId);
+        requireTransfersEnabled(parseProvider(observed.provider()));
         dispatchAttempt(settlementId, true);
         return dispatchStore.getSettlement(settlementId);
     }
@@ -373,9 +487,7 @@ public class PaystackSettlementService {
         }
         SupplierSettlement observed = settlementRepository.findById(settlementId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found"));
-        UUID paymentId = observed.getAllocation().getPayment().getId();
-        checkoutPaymentRepository.findByIdForUpdate(paymentId)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
+        lockSettlementSource(observed);
         SupplierSettlement settlement = settlementRepository.findByIdForUpdate(settlementId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found"));
         if (settlement.getStatus() != SupplierSettlementStatus.FAILED
@@ -387,7 +499,9 @@ public class PaystackSettlementService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Payout beneficiary not found"));
         if (beneficiary.getStatus() != PayoutBeneficiaryStatus.ACTIVE
                 || !beneficiary.getOrganization().getId().equals(settlement.getSupplierOrganization().getId())
-                || !beneficiary.getCurrency().equalsIgnoreCase(settlement.getCurrency())) {
+                || !beneficiary.getCurrency().equalsIgnoreCase(settlement.getCurrency())
+                || beneficiary.getProvider() != settlement.getProvider()
+                || !Objects.equals(beneficiary.getProviderMode(), settlement.getProviderMode())) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "Replacement beneficiary must be active and match the supplier and settlement currency");
         }
@@ -401,19 +515,53 @@ public class PaystackSettlementService {
     }
 
     private void dispatchAttempt(UUID settlementId, boolean retry) {
-        PaystackSettlementDispatchStore.Attempt attempt = dispatchStore.prepareAttempt(
-                settlementId, retry, paystackPaymentService.mode());
-        if (attempt == null) return;
-        try {
-            PaystackPaymentService.Transfer transfer = paystackPaymentService.initiateTransfer(
-                    attempt.reference(), attempt.amount(), attempt.currency(), attempt.recipientCode(),
-                    "LogiFlow supplier settlement " + attempt.settlementId());
-            dispatchStore.complete(attempt, transfer, null, false);
-        } catch (PaystackPaymentService.ProviderOutcomeUnknownException ex) {
-            dispatchStore.complete(attempt, null, null, true);
-        } catch (ApiException ex) {
-            dispatchStore.complete(attempt, null, ex.getMessage(), false);
+        SupplierSettlement observed = settlementRepository.findById(settlementId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Supplier settlement not found"));
+        PaymentProvider provider = observed.getProvider();
+        String mode = observed.getProviderMode();
+        if (provider == null || !Objects.equals(mode, providerMode(provider))) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "Settlement provider mode no longer matches the configured payout credentials");
         }
+        PaystackSettlementDispatchStore.Attempt attempt = dispatchStore.prepareAttempt(
+                settlementId, retry, mode);
+        if (attempt == null) return;
+        if (provider == PaymentProvider.PAYSTACK) {
+            try {
+                PaystackPaymentService.Transfer transfer = paystackPaymentService.initiateTransfer(
+                        attempt.reference(), attempt.amount(), attempt.currency(), attempt.recipientCode(),
+                        "LogiFlow supplier settlement " + attempt.settlementId());
+                dispatchStore.complete(attempt, transfer, null, false);
+            } catch (PaystackPaymentService.ProviderOutcomeUnknownException ex) {
+                dispatchStore.complete(attempt, null, null, true);
+            } catch (ApiException ex) {
+                dispatchStore.complete(attempt, null, ex.getMessage(), false);
+            }
+        } else if (provider == PaymentProvider.DARAJA) {
+            try {
+                String phone = destinationCipher.decrypt(attempt.encryptedDestination());
+                DarajaB2cPayoutProvider.Ack ack = darajaB2cPayoutProvider.pay(
+                        attempt.reference(), attempt.amount(), attempt.currency(), phone,
+                        "LogiFlow supplier settlement " + attempt.settlementId());
+                dispatchStore.markDarajaAccepted(attempt, ack.conversationId());
+            } catch (DarajaB2cPayoutProvider.DarajaOutcomeUnknownException ex) {
+                dispatchStore.markOutcomeUnknown(attempt);
+            } catch (ApiException ex) {
+                dispatchStore.complete(attempt, null, ex.getMessage(), false);
+            }
+        } else {
+            dispatchStore.complete(attempt, null, "Unsupported payout provider", false);
+        }
+    }
+
+    public void processDarajaB2cCallback(com.fasterxml.jackson.databind.JsonNode payload, boolean timeout) {
+        dispatchStore.processDarajaB2cCallback(payload, timeout);
+    }
+
+    public void manuallyResolveDarajaAttempt(AuthenticatedUser actor, UUID settlementId, UUID attemptId,
+                                             ResolveDarajaPayoutAttemptRequest request) {
+        requirePlatformAdmin(actor);
+        dispatchStore.manuallyResolveDarajaAttempt(actor, settlementId, attemptId, request);
     }
 
     public void processPaystackWebhook(PaystackPaymentService.Webhook webhook) {
@@ -438,23 +586,50 @@ public class PaystackSettlementService {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
                     "Only non-demo, unbatched pending settlements can be selected");
         }
-        UUID paymentId = settlement.getAllocation().getPayment().getId();
-        CheckoutPayment payment = checkoutPaymentRepository.findByIdForUpdate(paymentId)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
-        if (payment.getProvider() == PaymentProvider.PAYSTACK
-                && !Objects.equals(payment.getProviderMode(), paystackPaymentService.mode())) {
+        lockSettlementSource(settlement);
+        PaymentProvider collectionProvider = settlement.getCollectionProvider();
+        if ((collectionProvider == PaymentProvider.PAYSTACK || collectionProvider == PaymentProvider.DARAJA)
+                && !Objects.equals(settlement.getCollectionProviderMode(), providerMode(collectionProvider))) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                    "A Paystack-funded settlement can only be paid in the same provider mode as its collection; "
+                    "A provider-funded settlement can only be paid in the same provider mode as its collection; "
                             + "payments with an unknown historical mode cannot be paid automatically");
         }
-        requireDeliveryHoldElapsed(settlement);
-        boolean hasUnclearedDispute = disputeRepository.existsUnclearedForPaymentOrReference(
-                paymentId, payment.getProviderReference());
-        boolean hasOpenRefund = paymentRefundRepository.existsByPayment_IdAndStatusIn(paymentId,
-                Set.of(RefundStatus.REQUESTED, RefundStatus.PENDING, RefundStatus.PROCESSING));
-        if (hasUnclearedDispute || hasOpenRefund) {
-            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                    "This settlement is blocked by an open refund or unresolved/unreviewed payment dispute");
+        if (settlement.getAllocation() != null) {
+            CheckoutPayment payment = settlement.getAllocation().getPayment();
+            requireDeliveryHoldElapsed(settlement);
+            boolean hasUnclearedDispute = disputeRepository.existsUnclearedForPaymentOrReference(
+                    payment.getId(), payment.getProviderReference());
+            boolean hasOpenRefund = paymentRefundRepository.existsByPayment_IdAndStatusIn(payment.getId(),
+                    Set.of(RefundStatus.REQUESTED, RefundStatus.PENDING, RefundStatus.PROCESSING));
+            if (hasUnclearedDispute || hasOpenRefund) {
+                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                        "This settlement is blocked by an open refund or unresolved/unreviewed payment dispute");
+            }
+        } else {
+            CustomerOrderShare share = settlement.getCustomerOrderShare();
+            if (share == null || share.getStatus() != CustomerShareStatus.CLEARED
+                    || share.getOrganization() == null
+                    || !Objects.equals(share.getOrganization().getId(), settlement.getSupplierOrganization().getId())) {
+                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                        "Customer-order settlement requires a cleared share belonging to this organization");
+            }
+        }
+    }
+
+    private void lockSettlementSource(SupplierSettlement settlement) {
+        if (settlement.getAllocation() != null) {
+            checkoutPaymentRepository.findByIdForUpdate(settlement.getAllocation().getPayment().getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Checkout payment not found"));
+        } else if (settlement.getCustomerOrderShare() != null) {
+            CustomerOrderShare share = customerOrderShareRepository.findByIdForUpdate(
+                            settlement.getCustomerOrderShare().getId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer-order share not found"));
+            if (share.getStatus() != CustomerShareStatus.CLEARED) {
+                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                        "Customer-order share is not released for payout");
+            }
+        } else {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT, "Settlement has no supported source record");
         }
     }
 
@@ -498,9 +673,47 @@ public class PaystackSettlementService {
     }
 
     private void requireTransfersEnabled() {
-        if (!paystackPaymentService.transfersEnabled()) {
+        requireTransfersEnabled(PaymentProvider.PAYSTACK);
+    }
+
+    private void requireTransfersEnabled(PaymentProvider provider) {
+        if (provider == PaymentProvider.DARAJA && darajaB2cPayoutProvider.enabled()) return;
+        if (provider == PaymentProvider.PAYSTACK && paystackPaymentService.transfersEnabled()) return;
+        if (provider == PaymentProvider.DARAJA) {
+            throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED, "Daraja B2C payouts are disabled");
+        }
+        if (provider == PaymentProvider.PAYSTACK) {
             throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED, "Paystack transfers are disabled");
         }
+        throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED, "Unsupported settlement payout provider");
+    }
+
+    private static PaymentProvider parseProvider(String provider) {
+        try {
+            return PaymentProvider.valueOf(provider);
+        } catch (RuntimeException ex) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                    "Settlement has no supported payout provider");
+        }
+    }
+
+    private String providerMode(PaymentProvider provider) {
+        return switch (provider) {
+            case PAYSTACK -> paystackPaymentService.mode();
+            case DARAJA -> darajaB2cPayoutProvider.mode();
+            case DEMO -> "DEMO";
+        };
+    }
+
+    private static PaymentProvider parseBeneficiaryProvider(String value) {
+        if (value == null || value.isBlank()) return PaymentProvider.PAYSTACK;
+        try {
+            PaymentProvider provider = PaymentProvider.valueOf(value.trim().toUpperCase(Locale.ROOT));
+            if (provider == PaymentProvider.PAYSTACK || provider == PaymentProvider.DARAJA) return provider;
+        } catch (RuntimeException ignored) {
+            // Return the same validation error for unknown and unsupported providers.
+        }
+        throw new ApiException(ErrorCode.BAD_REQUEST, "provider must be PAYSTACK or DARAJA");
     }
 
     private static PayoutMethod parseMethod(String value) {

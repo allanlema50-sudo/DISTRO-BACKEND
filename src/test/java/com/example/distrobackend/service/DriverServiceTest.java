@@ -46,7 +46,6 @@ class DriverServiceTest {
     @Mock private RefreshTokenService refreshTokenService;
     @Mock private TripRepository tripRepository;
     @Mock private PasswordEncoder passwordEncoder;
-    @Mock private OtpService otpService;
     @Mock private EntityManager entityManager;
     @Mock private DriverLoginEmailService driverLoginEmailService;
     @Mock private ActivityAuditService activityAuditService;
@@ -59,7 +58,7 @@ class DriverServiceTest {
     void setUp() {
         driverService = new DriverService(userRepository, riderProfileRepository,
                 invitationRepository, refreshTokenService, tripRepository, passwordEncoder,
-                otpService, driverLoginEmailService, activityAuditService);
+                driverLoginEmailService, activityAuditService);
         ReflectionTestUtils.setField(driverService, "entityManager", entityManager);
         organizationId = UUID.randomUUID();
         Organization organization = new Organization();
@@ -119,7 +118,7 @@ class DriverServiceTest {
                 && ((com.example.distrobackend.Domain.entity.RiderProfile) profile).getNationalId().equals("NID-123")));
         verify(driverLoginEmailService).sendTemporaryPassword(eq("new-driver@example.test"),
                 argThat(password -> password != null && password.length() >= 8));
-        verifyNoInteractions(otpService, invitationRepository);
+        verifyNoInteractions(invitationRepository);
     }
 
     @Test

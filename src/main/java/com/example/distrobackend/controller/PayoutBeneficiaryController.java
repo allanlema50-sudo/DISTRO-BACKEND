@@ -16,6 +16,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/finance/beneficiaries")
@@ -28,6 +29,19 @@ public class PayoutBeneficiaryController {
     public PayoutBeneficiaryResponse create(@AuthenticationPrincipal AuthenticatedUser actor,
                                             @Valid @RequestBody CreatePayoutBeneficiaryRequest request) {
         return settlementService.createBeneficiary(actor, request);
+    }
+
+    @PutMapping("/{beneficiaryId}")
+    public PayoutBeneficiaryResponse replace(@AuthenticationPrincipal AuthenticatedUser actor,
+                                              @PathVariable UUID beneficiaryId,
+                                              @Valid @RequestBody CreatePayoutBeneficiaryRequest request) {
+        return settlementService.replaceOwnBeneficiary(actor, beneficiaryId, request);
+    }
+
+    @DeleteMapping("/{beneficiaryId}")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    public void suspend(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable UUID beneficiaryId) {
+        settlementService.suspendOwnBeneficiary(actor, beneficiaryId);
     }
 
     @GetMapping
@@ -46,8 +60,9 @@ public class PayoutBeneficiaryController {
     @GetMapping("/mobile-money-providers")
     public List<PayoutDestinationOptionResponse> mobileMoneyProviders(
             @AuthenticationPrincipal AuthenticatedUser actor,
-            @RequestParam(defaultValue = "KES") String currency) {
-        return settlementService.listMobileMoneyDestinations(actor, currency);
+            @RequestParam(defaultValue = "KES") String currency,
+            @RequestParam(defaultValue = "PAYSTACK") com.example.distrobackend.Domain.enums.PaymentProvider provider) {
+        return settlementService.listMobileMoneyDestinations(actor, currency, provider);
     }
 
     @PostMapping("/resolve-bank-account")

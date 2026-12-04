@@ -24,7 +24,8 @@ public interface SupplierPayoutAttemptRepository extends JpaRepository<SupplierP
     boolean existsBySettlement_IdAndStatusIn(UUID settlementId,
                                              Collection<com.example.distrobackend.Domain.enums.SupplierPayoutAttemptStatus> statuses);
 
-    @Query("select a.id from SupplierPayoutAttempt a where a.status in :statuses "
+    @Query("select a.id from SupplierPayoutAttempt a where a.settlement.provider = "
+            + "com.example.distrobackend.Domain.enums.PaymentProvider.PAYSTACK and a.status in :statuses "
             + "and a.startedAt <= :startedBefore and (a.lastStatusCheckAt is null "
             + "or a.lastStatusCheckAt <= :checkedBefore) order by a.startedAt asc")
     List<UUID> findIdsNeedingVerification(@Param("statuses") Collection<com.example.distrobackend.Domain.enums.SupplierPayoutAttemptStatus> statuses,
@@ -37,4 +38,8 @@ public interface SupplierPayoutAttemptRepository extends JpaRepository<SupplierP
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from SupplierPayoutAttempt a join fetch a.settlement where a.providerReference = :reference")
     Optional<SupplierPayoutAttempt> findByProviderReferenceForUpdate(@Param("reference") String reference);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from SupplierPayoutAttempt a join fetch a.settlement where a.id = :id")
+    Optional<SupplierPayoutAttempt> findByIdForUpdate(@Param("id") UUID id);
 }

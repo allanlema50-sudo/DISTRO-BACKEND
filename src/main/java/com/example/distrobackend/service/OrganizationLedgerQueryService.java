@@ -42,6 +42,6 @@ public class OrganizationLedgerQueryService {
         };
         CustomerWalletResponse wallet = customerPaymentWalletService.settleAndSummarize(target);
         return new OrganizationLedgerBalanceResponse(target, currency,
-                wallet.distributorPayable(), wallet.collected(), wallet.platformFee());
+                wallet.distributorPayable(), wallet.collected(), wallet.platformFee(), wallet.providerModes());
     }
 }

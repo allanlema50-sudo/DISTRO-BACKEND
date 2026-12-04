@@ -1,6 +1,7 @@
 package com.example.distrobackend.repository;
 import com.example.distrobackend.Domain.entity.SupplierSettlement;
 import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -17,7 +18,14 @@ import java.time.OffsetDateTime;
 public interface SupplierSettlementRepository extends JpaRepository<SupplierSettlement, UUID> {
     List<SupplierSettlement> findBySupplierOrganization_IdOrderByCreatedAtDesc(UUID supplierId);
     Optional<SupplierSettlement> findByAllocation_Id(UUID allocationId);
-    Page<SupplierSettlement> findByStatusOrderByCreatedAtAsc(SupplierSettlementStatus status, Pageable pageable);
+    Optional<SupplierSettlement> findByCustomerOrderShare_Id(UUID shareId);
+    boolean existsByCustomerOrderShare_Id(UUID shareId);
+    boolean existsByBeneficiary_IdAndStatusIn(UUID beneficiaryId,
+                                               java.util.Collection<SupplierSettlementStatus> statuses);
+    Page<SupplierSettlement> findByStatusOrderByCreatedAtDescIdDesc(
+            SupplierSettlementStatus status, Pageable pageable);
+    Page<SupplierSettlement> findByStatusAndProviderOrderByCreatedAtDescIdDesc(
+            SupplierSettlementStatus status, PaymentProvider provider, Pageable pageable);
     List<SupplierSettlement> findBySettlementBatch_IdOrderByCreatedAtAsc(UUID batchId);
     List<SupplierSettlement> findByAllocation_Payment_Id(UUID paymentId);
     List<SupplierSettlement> findByAllocation_Payment_IdIn(java.util.Collection<UUID> paymentIds);
@@ -40,14 +48,24 @@ public interface SupplierSettlementRepository extends JpaRepository<SupplierSett
             + "where s.provider = 'PAYSTACK' and s.status = 'PENDING' and b.status = 'PROCESSING' "
             + "order by s.created_at asc limit :batchSize", nativeQuery = true)
     List<UUID> findPendingPaystackSettlementsInProcessingBatches(@Param("batchSize") int batchSize);
-    @Query(value = "select s.id from supplier_settlements s "
+    @Query(value = "select eligible.id from ("
+            + "select s.id, sh.received_at as eligible_at, s.created_at "
+            + "from supplier_settlements s "
             + "join payment_allocations a on a.id = s.payment_allocation_id "
             + "join checkout_payments cp on cp.id = a.payment_id "
             + "join purchase_order_shipments sh on sh.purchase_order_id = a.purchase_order_id "
-            + "where cp.provider = 'PAYSTACK' and s.status = 'PENDING' "
+            + "where cp.provider = 'PAYSTACK' and cp.provider_mode = 'TEST' and s.status = 'PENDING' "
             + "and s.settlement_batch_id is null and s.demo = false "
             + "and sh.status = 'RECEIVED' and sh.received_at <= :eligibleBefore "
-            + "order by sh.received_at asc, s.created_at asc limit :batchSize",
+            + "union all "
+            + "select s.id, share.created_at as eligible_at, s.created_at "
+            + "from supplier_settlements s "
+            + "join customer_order_shares share on share.id = s.customer_order_share_id "
+            + "where share.provider = 'PAYSTACK' and share.provider_mode = 'TEST' "
+            + "and share.status = 'CLEARED' and share.organization_id is not null "
+            + "and s.provider = 'PAYSTACK' and s.provider_mode = 'TEST' and s.status = 'PENDING' "
+            + "and s.settlement_batch_id is null and s.demo = false"
+            + ") eligible order by eligible.eligible_at asc, eligible.created_at asc limit :batchSize",
             nativeQuery = true)
     List<UUID> findEligibleUnbatchedPaystackSettlementIds(
             @Param("eligibleBefore") OffsetDateTime eligibleBefore,

@@ -13,7 +13,6 @@ import com.example.distrobackend.integration.notification.EmailProviderClient;
 import lombok.extern.slf4j.Slf4j;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;
@@ -51,8 +50,7 @@ public class TripService {
     private final ActivityAuditService activityAuditService;
     private final RoutePlanningService routePlanningService;
 
-    @Autowired(required = false)
-    private CustomerOrderReconciliationService customerOrderReconciliationService;
+    private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
     @Transactional
     public TripResponse createTrip(AuthenticatedUser actor, TripRequest request) {
@@ -1147,13 +1145,6 @@ public class TripService {
 
     private static boolean missingPin(Double latitude, Double longitude) {
         return latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0);
-    }
-
-    private static void requireTripPin(Double latitude, Double longitude, String label) {
-        if (latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0)) {
-            throw new ApiException(ErrorCode.BAD_REQUEST,
-                    label + " needs a map pin before this shipment can go on a trip.");
-        }
     }
 
     private static boolean isAllowedTransition(TripStatus current, TripStatus requested) {

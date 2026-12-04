@@ -23,6 +23,7 @@ public class ResellerListingService {
  private final PurchaseOrderRepository purchaseOrders;
  private final PurchaseOrderShipmentRepository receipts;
  private final ProductImageRepository productImages;
+ private final PayoutDestinationEligibilityService payoutDestinationEligibilityService;
 
  @Transactional(readOnly=true)
  public List<ResellerListingResponse> list(AuthenticatedUser actor) { return listings.findByDistributor_Id(actor.organizationId()).stream().map(ResellerListingResponse::from).toList(); }
@@ -56,6 +57,7 @@ public class ResellerListingService {
 
  @Transactional
  public ResellerListingResponse create(AuthenticatedUser actor, ResellerListingRequest request) {
+  payoutDestinationEligibilityService.requireAnyEnabledDestination(actor.organizationId());
   StockItem product=products.findByIdForUpdate(request.manufacturerProductId()).orElseThrow(()->new ApiException(ErrorCode.STOCK_ITEM_NOT_FOUND,"Manufacturer product not found"));
   if(product.getSourceStockItem()!=null || product.getOrganization().getType()!=Organizationtype.MANUFACTURER || !product.isActive() || product.getPublicationStatus()!=ProductPublicationStatus.PUBLISHED) throw new ApiException(ErrorCode.BAD_REQUEST,"A published canonical Manufacturer product is required");
   boolean eligible=purchaseOrders.findByBuyerOrganizationId(actor.organizationId(),org.springframework.data.domain.Pageable.unpaged()).getContent().stream()
@@ -73,7 +75,7 @@ public class ResellerListingService {
  @Transactional
  public ResellerListingResponse pause(AuthenticatedUser actor, UUID id) { var l=owned(actor,id); l.setStatus("PAUSED"); return ResellerListingResponse.from(l); }
  @Transactional
- public ResellerListingResponse resume(AuthenticatedUser actor, UUID id) { var l=owned(actor,id); if(l.getManufacturerProduct().getPublicationStatus()!=com.example.distrobackend.Domain.enums.ProductPublicationStatus.PUBLISHED) throw new ApiException(ErrorCode.CONFLICT,"The Manufacturer product is not published"); l.setStatus("ACTIVE"); return ResellerListingResponse.from(l); }
+ public ResellerListingResponse resume(AuthenticatedUser actor, UUID id) { var l=owned(actor,id); if(l.getManufacturerProduct().getPublicationStatus()!=com.example.distrobackend.Domain.enums.ProductPublicationStatus.PUBLISHED) throw new ApiException(ErrorCode.CONFLICT,"The Manufacturer product is not published"); payoutDestinationEligibilityService.requireAnyEnabledDestination(actor.organizationId()); l.setStatus("ACTIVE"); return ResellerListingResponse.from(l); }
  @Transactional
  public void archive(AuthenticatedUser actor, UUID id) { var l=owned(actor,id); l.setStatus("ARCHIVED"); }
 

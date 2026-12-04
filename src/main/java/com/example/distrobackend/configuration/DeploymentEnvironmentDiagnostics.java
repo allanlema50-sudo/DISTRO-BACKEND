@@ -69,6 +69,42 @@ public class DeploymentEnvironmentDiagnostics
             enabledFeatureMissing.add("PAYSTACK_ENABLED (must be true when PAYSTACK_TRANSFERS_ENABLED=true)");
         }
 
+        boolean darajaB2cEnabled = Boolean.parseBoolean(
+                environment.getProperty("MPESA_B2C_ENABLED", "false"));
+        if (darajaB2cEnabled) {
+            List<String> b2cMissing = missing(environment, "MPESA_MODE", "MPESA_BASE_URL",
+                    "MPESA_AUTH_URL", "MPESA_CONSUMER_KEY", "MPESA_CONSUMER_SECRET",
+                    "MPESA_B2C_SHORTCODE", "MPESA_B2C_INITIATOR_NAME",
+                    "MPESA_B2C_SECURITY_CREDENTIAL", "MPESA_B2C_RESULT_URL",
+                    "MPESA_B2C_TIMEOUT_URL", "MPESA_CALLBACK_SECRET",
+                    "PAYMENT_DESTINATION_ENCRYPTION_KEY");
+            if (!b2cMissing.isEmpty()) {
+                enabledFeatureMissing.add("Daraja B2C payouts: " + String.join(", ", b2cMissing));
+            }
+            String mpesaMode = environment.getProperty("MPESA_MODE", "TEST").trim();
+            String expectedHost = "LIVE".equalsIgnoreCase(mpesaMode)
+                    ? "api.safaricom.co.ke" : "sandbox.safaricom.co.ke";
+            String b2cUrl = environment.getProperty("MPESA_B2C_URL", "").trim();
+            if (!b2cUrl.isBlank() && !b2cUrl.contains(expectedHost)) {
+                enabledFeatureMissing.add("MPESA_B2C_URL (must match MPESA_MODE=" + mpesaMode + ")");
+            }
+            if ("LIVE".equalsIgnoreCase(mpesaMode)
+                    && !hasValue(environment, "MPESA_CALLBACK_ALLOWED_IPS")) {
+                enabledFeatureMissing.add("MPESA_CALLBACK_ALLOWED_IPS (required for LIVE Daraja callbacks)");
+            }
+            String encryptionKey = environment.getProperty("PAYMENT_DESTINATION_ENCRYPTION_KEY", "").trim();
+            if (!encryptionKey.isBlank()) {
+                try {
+                    if (java.util.Base64.getDecoder().decode(encryptionKey).length != 32) {
+                        enabledFeatureMissing.add(
+                                "PAYMENT_DESTINATION_ENCRYPTION_KEY (must decode to exactly 32 bytes)");
+                    }
+                } catch (IllegalArgumentException ex) {
+                    enabledFeatureMissing.add("PAYMENT_DESTINATION_ENCRYPTION_KEY (invalid Base64 encoding)");
+                }
+            }
+        }
+
         boolean automaticTestSettlement = Boolean.parseBoolean(
                 environment.getProperty("PAYSTACK_TEST_AUTO_SETTLEMENT_ENABLED", "false"));
         if (automaticTestSettlement) {

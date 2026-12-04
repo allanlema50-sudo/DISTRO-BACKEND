@@ -19,7 +19,6 @@ import com.example.distrobackend.Domain.enums.NotificationPriority;
 import com.example.distrobackend.Domain.enums.NotificationType;
 import com.example.distrobackend.Domain.enums.Organizationtype;
 import com.example.distrobackend.Domain.enums.PurchaseOrderStatus;
-import com.example.distrobackend.Domain.enums.SettlementStatus;
 import com.example.distrobackend.Domain.enums.PurchaseOrderShipmentStatus;
 import com.example.distrobackend.Domain.enums.ManufacturerShipmentStatus;
 import com.example.distrobackend.Domain.enums.TripStatus;

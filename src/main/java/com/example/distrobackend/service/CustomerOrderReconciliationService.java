@@ -6,6 +6,7 @@ import com.example.distrobackend.Domain.entity.CustomerOrderShare;
 import com.example.distrobackend.Domain.entity.Order;
 import com.example.distrobackend.Domain.entity.Organization;
 import com.example.distrobackend.Domain.entity.Payment;
+import com.example.distrobackend.Domain.entity.SupplierSettlement;
 import com.example.distrobackend.Domain.entity.User;
 import com.example.distrobackend.Domain.enums.CustomerOrderReconciliationStatus;
 import com.example.distrobackend.Domain.enums.CustomerShareStatus;
@@ -13,6 +14,7 @@ import com.example.distrobackend.Domain.enums.CustomerShareType;
 import com.example.distrobackend.Domain.enums.DriverApprovalStatus;
 import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.Domain.enums.UserStatus;
+import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
 import com.example.distrobackend.repository.CustomerDeliveryIssueRepository;
@@ -20,6 +22,7 @@ import com.example.distrobackend.repository.CustomerOrderProviderChargeRepositor
 import com.example.distrobackend.repository.CustomerOrderShareRepository;
 import com.example.distrobackend.repository.OrderRepository;
 import com.example.distrobackend.repository.UserRepository;
+import com.example.distrobackend.repository.SupplierSettlementRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,12 +46,11 @@ public class CustomerOrderReconciliationService {
     private final CustomerOrderProviderChargeRepository chargeRepository;
     private final UserRepository userRepository;
     private final FinancialLedgerService financialLedgerService;
+    private final CommissionRuleService commissionRuleService;
+    private final SupplierSettlementRepository settlementRepository;
 
     @Value("${customer.order.reconciliation.enabled:false}")
     private boolean enabled;
-
-    @Value("${customer.order.platform-fee-percent:3.00}")
-    private BigDecimal feeRatePercent;
 
     @Value("${customer.order.inspection-hours:24}")
     private long inspectionHours;
@@ -58,14 +60,17 @@ public class CustomerOrderReconciliationService {
     }
 
     /**
-     * Flag off keeps the existing full credit to the distributor.
-     * Flag on holds the money, takes the goods fee, and leaves shares pending.
+     * Flag off keeps the legacy full credit to the distributor.
+     * Flag on holds the captured amount, records the seller-borne goods fee,
+     * and leaves both seller and delivery shares pending until release.
      */
     @Transactional
     public void captureVerifiedCustomerPayment(Order order, Payment payment) {
         if (!enabled) {
             financialLedgerService.recordCustomerOrderCapture(
-                    payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency());
+                    payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency(),
+                    payment.getProvider(), payment.getProviderMode(),
+                    payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
             return;
         }
         reconcile(order.getId(), payment);
@@ -89,35 +94,49 @@ public class CustomerOrderReconciliationService {
             orderRepository.save(order);
             return;
         }
-        CustomerOrderShareMath.Split split = CustomerOrderShareMath.split(
-                goods, delivery, feeRatePercent, 2);
+        CommissionRuleService.CommissionDecision commission = commissionRuleService.resolve(
+                order.getOrganization().getType(), payment.getCurrency(),
+                payment.getConfirmedAt() == null ? OffsetDateTime.now() : payment.getConfirmedAt());
+        BigDecimal platformFee = commission.calculate(goods, BigDecimal.ZERO).commission();
+        CustomerOrderShareMath.Split split = CustomerOrderShareMath.splitWithFee(goods, delivery, platformFee, 2);
+        String providerMode = payment.getProviderMode() == null ? "UNKNOWN" : payment.getProviderMode();
+        BigDecimal providerFee = payment.getProviderFeeAmount() == null
+                ? BigDecimal.ZERO : payment.getProviderFeeAmount();
         boolean posted = financialLedgerService.recordCustomerOrderPlatformHold(
-                payment.getId(), split.paid(), payment.getCurrency());
+                payment.getId(), split.paid(), providerFee, payment.getCurrency(), payment.getProvider(),
+                providerMode, payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
         if (!posted) {
             return;
         }
         if (split.fee().signum() > 0) {
-            financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency());
+            financialLedgerService.recordCustomerOrderPlatformFee(order.getId(), split.fee(), payment.getCurrency(),
+                    commission.ruleId(), payment.getProvider(), providerMode,
+                    payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
         }
-        CustomerOrderShare goodsShare = saveShare(order, order.getOrganization(), CustomerShareType.GOODS,
-                split.goodsShare(), feeRatePercent, payment.getCurrency());
-        goodsShare.setStatus(CustomerShareStatus.CLEARED);
-        shareRepository.save(goodsShare);
-        financialLedgerService.recordCustomerOrderShareCleared(
-                goodsShare.getId(), order.getOrganization(), split.goodsShare(), payment.getCurrency());
+        saveShare(order, order.getOrganization(), CustomerShareType.GOODS,
+                split.goodsShare(), commission.ratePercent(), payment.getCurrency(), payment.getProvider(), providerMode);
+        // Keep the seller's goods share held just like the delivery share.
+        // It becomes payable only after delivery and the inspection window,
+        // or after an explicit Super Admin release of a valid hold.
         if (split.delivery().signum() > 0) {
-            saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null, payment.getCurrency());
+            saveShare(order, null, CustomerShareType.DELIVERY, split.delivery(), null, payment.getCurrency(),
+                    payment.getProvider(), providerMode);
         }
         if (!chargeRepository.existsByPayment_Id(payment.getId())) {
             CustomerOrderProviderCharge charge = new CustomerOrderProviderCharge();
             charge.setOrder(order);
             charge.setPayment(payment);
             charge.setCurrency(payment.getCurrency());
-            charge.setAmount(null);
-            charge.setPayer("UNDECIDED");
+            charge.setAmount(payment.getProviderFeeAmount());
+            charge.setPayer("PLATFORM");
+            charge.setProvider(payment.getProvider());
+            charge.setProviderMode(providerMode);
+            charge.setCalculationSource(payment.getProviderFeeAmount() == null
+                    ? "NOT_REPORTED" : "PROVIDER_REPORTED");
             chargeRepository.save(charge);
         }
-        order.setPlatformFeeRatePercent(feeRatePercent);
+        order.setPlatformFeeRatePercent(commission.ratePercent());
+        order.setPlatformFeeRuleId(commission.ruleId());
         order.setPlatformFeeAmount(split.fee());
         order.setReconciliationStatus(CustomerOrderReconciliationStatus.RECONCILED);
         orderRepository.save(order);
@@ -147,14 +166,9 @@ public class CustomerOrderReconciliationService {
             }
             share.setOrganization(explicitPoolDriver ? null : loaded.getOrganization());
             share.setPlatformDelivery(explicitPoolDriver);
-            if (explicitPoolDriver) {
-                share.setStatus(CustomerShareStatus.CLEARED);
-                shareRepository.save(share);
-                financialLedgerService.recordCustomerOrderDeliveryCleared(
-                        share.getId(), null, share.getAmount(), share.getCurrency());
-            } else {
-                shareRepository.save(share);
-            }
+            // Assignment only identifies who is eligible for this share. It
+            // never releases money; delivery and the inspection window do.
+            shareRepository.save(share);
         }
     }
 
@@ -290,20 +304,45 @@ public class CustomerOrderReconciliationService {
             for (CustomerOrderShare share : shares) {
                 if (share.getShareType() == CustomerShareType.GOODS) {
                     financialLedgerService.recordCustomerOrderShareCleared(
-                            share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency());
+                            share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency(),
+                            share.getProvider(), share.getProviderMode(), "DEMO".equals(share.getProviderMode()));
                 } else if (share.isPlatformDelivery()) {
                     financialLedgerService.recordCustomerOrderDeliveryCleared(
-                            share.getId(), null, share.getAmount(), share.getCurrency());
+                            share.getId(), null, share.getAmount(), share.getCurrency(), share.getProvider(),
+                            share.getProviderMode(), "DEMO".equals(share.getProviderMode()));
                 } else {
                     financialLedgerService.recordCustomerOrderDeliveryCleared(
-                            share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency());
+                            share.getId(), share.getOrganization(), share.getAmount(), share.getCurrency(),
+                            share.getProvider(), share.getProviderMode(), "DEMO".equals(share.getProviderMode()));
                 }
+                createOrganizationSettlement(share);
                 share.setStatus(CustomerShareStatus.CLEARED);
                 cleared++;
             }
             shareRepository.saveAll(shares);
         }
         return cleared;
+    }
+
+    private void createOrganizationSettlement(CustomerOrderShare share) {
+        if (share.getOrganization() == null || share.getProvider() == null
+                || share.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO
+                || (!"TEST".equals(share.getProviderMode()) && !"LIVE".equals(share.getProviderMode()))
+                || share.getAmount() == null || share.getAmount().signum() <= 0
+                || settlementRepository.existsByCustomerOrderShare_Id(share.getId())) {
+            return;
+        }
+        SupplierSettlement settlement = new SupplierSettlement();
+        settlement.setCustomerOrderShare(share);
+        settlement.setSupplierOrganization(share.getOrganization());
+        settlement.setProvider(share.getProvider());
+        settlement.setProviderMode(share.getProviderMode());
+        settlement.setStatus(SupplierSettlementStatus.PENDING);
+        settlement.setAmount(share.getAmount());
+        settlement.setCurrency(share.getCurrency());
+        settlement.setDemo(false);
+        settlement.setNote("Customer-order share released after delivery inspection period");
+        settlementRepository.save(settlement);
     }
 
     @Transactional(readOnly = true)
@@ -341,12 +380,15 @@ public class CustomerOrderReconciliationService {
                 .filter(amount -> amount != null)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return new CustomerOrderReconciliationSummary(
-                enabled, feeRatePercent, platformFees, pending, cleared, clearedPlatformDelivery, failed, held,
+                enabled, commissionRuleService.defaultRatePercent(), platformFees, pending, cleared,
+                clearedPlatformDelivery, failed, held,
                 platformFeeIncome, clearedPlatformDelivery);
     }
 
     private CustomerOrderShare saveShare(Order order, Organization organization, CustomerShareType type,
-                                         BigDecimal amount, BigDecimal rate, String currency) {
+                                         BigDecimal amount, BigDecimal rate, String currency,
+                                         com.example.distrobackend.Domain.enums.PaymentProvider provider,
+                                         String providerMode) {
         CustomerOrderShare share = new CustomerOrderShare();
         share.setOrder(order);
         share.setOrganization(organization);
@@ -355,6 +397,8 @@ public class CustomerOrderReconciliationService {
         share.setAmount(amount);
         share.setFeeRatePercent(rate);
         share.setCurrency(currency);
+        share.setProvider(provider);
+        share.setProviderMode(providerMode);
         shareRepository.save(share);
         return share;
     }

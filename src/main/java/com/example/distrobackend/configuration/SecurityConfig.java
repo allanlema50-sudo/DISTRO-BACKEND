@@ -54,6 +54,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/invitations/*").permitAll()
                         .requestMatchers("/api/v1/payments/mpesa/callback", "/api/payments/mpesa/callback",
                                 "/api/v1/checkouts/mpesa/callback",
+                                "/api/v1/finance/settlements/daraja/b2c/result",
+                                "/api/v1/finance/settlements/daraja/b2c/timeout",
                                 "/api/v1/checkouts/paystack/webhook").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         // The HTTP upgrade is unauthenticated; STOMP CONNECT is

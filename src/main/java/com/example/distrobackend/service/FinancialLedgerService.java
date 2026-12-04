@@ -3,6 +3,7 @@ package com.example.distrobackend.service;
 import com.example.distrobackend.Domain.entity.*;
 import com.example.distrobackend.Domain.enums.LedgerAccountType;
 import com.example.distrobackend.Domain.enums.LedgerEntryDirection;
+import com.example.distrobackend.Domain.enums.PaymentProvider;
 import com.example.distrobackend.Domain.enums.UserRole;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
@@ -47,6 +48,16 @@ public class FinancialLedgerService {
                                                    Organization beneficiary, BigDecimal gross,
                                                    BigDecimal providerFee, String currency,
                                                    boolean simulated) {
+        return recordCapturedPayment(sourceType, sourceId, beneficiary, gross, providerFee, currency,
+                null, simulated ? "DEMO" : "UNKNOWN", simulated);
+    }
+
+    @Transactional
+    public FinancialBreakdown recordCapturedPayment(String sourceType, UUID sourceId,
+                                                   Organization beneficiary, BigDecimal gross,
+                                                   BigDecimal providerFee, String currency,
+                                                   PaymentProvider provider, String providerMode,
+                                                   boolean simulated) {
         if (sourceType == null || sourceType.isBlank() || sourceId == null || beneficiary == null) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "A payment ledger source and beneficiary are required");
         }
@@ -65,22 +76,20 @@ public class FinancialLedgerService {
         }
         BigDecimal normalizedGross = requireCurrencyScale(gross, "gross", currencyScale);
         BigDecimal normalizedProviderFee = requireCurrencyScale(providerFee, "providerFee", currencyScale);
-        if (!simulated) {
-            LedgerJournal existing = journalRepository
-                    .findBySourceTypeAndSourceIdAndEventType(sourceType, sourceId, CAPTURE_EVENT).orElse(null);
-            if (existing != null) return breakdownFromJournal(existing);
+        LedgerJournal existing = journalRepository
+                .findBySourceTypeAndSourceIdAndEventType(sourceType, sourceId, CAPTURE_EVENT).orElse(null);
+        if (existing != null) {
+            recordProviderFeeDeducted(sourceType, sourceId, normalizedProviderFee, normalizedCurrency,
+                    provider, providerMode, simulated);
+            return breakdownFromJournal(existing);
         }
         CommissionRuleService.CommissionDecision decision = commissionRuleService.resolve(
                 beneficiary.getType(), normalizedCurrency, OffsetDateTime.now());
         FinancialBreakdown breakdown = decision.calculate(normalizedGross, normalizedProviderFee);
-        if (simulated) return breakdown;
-
         LedgerAccount clearing = platformAccount(LedgerAccountType.PROVIDER_CLEARING, normalizedCurrency);
         LedgerAccount payable = organizationAccount(LedgerAccountType.ORGANIZATION_PAYABLE,
                 normalizedCurrency, beneficiary);
         LedgerAccount revenue = platformAccount(LedgerAccountType.PLATFORM_REVENUE, normalizedCurrency);
-        LedgerAccount processingPayable = platformAccount(LedgerAccountType.PAYMENT_PROCESSING_PAYABLE,
-                normalizedCurrency);
 
         LedgerJournal journal = new LedgerJournal();
         journal.setSourceType(sourceType);
@@ -89,18 +98,52 @@ public class FinancialLedgerService {
         journal.setCommissionRuleId(breakdown.commissionRuleId());
         journal.setCurrency(normalizedCurrency);
         journal.setDescription("Confirmed payment allocation for " + beneficiary.getName());
-        journal.setSimulated(false);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, clearing, LedgerEntryDirection.DEBIT, breakdown.gross(), normalizedCurrency,
                 "Payment received by provider");
         addEntry(journal, payable, LedgerEntryDirection.CREDIT, breakdown.supplierAmount(), normalizedCurrency,
                 "Amount payable to organization");
         addEntry(journal, revenue, LedgerEntryDirection.CREDIT, breakdown.commission(), normalizedCurrency,
                 "LogiFlow commission");
-        addEntry(journal, processingPayable, LedgerEntryDirection.CREDIT, breakdown.providerFee(), normalizedCurrency,
-                "Provider fee payable");
         assertBalanced(journal);
         journalRepository.save(journal);
+        recordProviderFeeDeducted(sourceType, sourceId, normalizedProviderFee, normalizedCurrency,
+                provider, providerMode, simulated);
         return breakdown;
+    }
+
+    /** Records an actual provider-reported charge as LogiFlow's expense, never as a seller deduction. */
+    @Transactional
+    public void recordProviderFeeDeducted(String sourceType, UUID sourceId, BigDecimal providerFee,
+                                          String currency, PaymentProvider provider, String providerMode,
+                                          boolean simulated) {
+        if (providerFee == null || providerFee.signum() <= 0) return;
+        if (sourceType == null || sourceType.isBlank() || sourceId == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST, "A provider-fee source is required");
+        }
+        String normalizedCurrency = normalizeCurrency(currency);
+        BigDecimal amount = requireCurrencyScale(providerFee, "providerFee", currencyScale(normalizedCurrency));
+        if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                sourceType, sourceId, "PROVIDER_FEE_DEDUCTED").isPresent()) return;
+        LedgerAccount expense = platformAccount(LedgerAccountType.PAYMENT_PROCESSING_EXPENSE, normalizedCurrency);
+        LedgerAccount clearing = platformAccount(LedgerAccountType.PROVIDER_CLEARING, normalizedCurrency);
+        LedgerJournal feeJournal = new LedgerJournal();
+        feeJournal.setSourceType(sourceType);
+        feeJournal.setSourceId(sourceId);
+        feeJournal.setEventType("PROVIDER_FEE_DEDUCTED");
+        feeJournal.setCurrency(normalizedCurrency);
+        feeJournal.setProvider(provider);
+        feeJournal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
+        feeJournal.setSimulated(simulated || provider == PaymentProvider.DEMO);
+        feeJournal.setDescription("Provider-reported processing fee borne by LogiFlow");
+        addEntry(feeJournal, expense, LedgerEntryDirection.DEBIT, amount, normalizedCurrency,
+                "Actual provider-reported processing fee");
+        addEntry(feeJournal, clearing, LedgerEntryDirection.CREDIT, amount, normalizedCurrency,
+                "Fee deducted by payment provider");
+        assertBalanced(feeJournal);
+        journalRepository.save(feeJournal);
     }
 
     @Transactional
@@ -124,7 +167,9 @@ public class FinancialLedgerService {
         reversal.setEventType(REFUND_EVENT);
         reversal.setCurrency(capture.getCurrency());
         reversal.setDescription("Reversal of captured payment allocation");
-        reversal.setSimulated(false);
+        reversal.setProvider(capture.getProvider());
+        reversal.setProviderMode(capture.getProviderMode());
+        reversal.setSimulated(capture.isSimulated());
         for (LedgerEntry original : capture.getEntries()) {
             LedgerEntry entry = new LedgerEntry();
             entry.setAccount(original.getAccount());
@@ -146,7 +191,15 @@ public class FinancialLedgerService {
     @Transactional
     public void recordCustomerOrderCapture(UUID paymentId, Organization beneficiary,
                                            BigDecimal gross, String currency) {
-        recordFullAmountCapture(CUSTOMER_ORDER_PAYMENT, paymentId, beneficiary, gross, currency);
+        recordCustomerOrderCapture(paymentId, beneficiary, gross, currency, null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void recordCustomerOrderCapture(UUID paymentId, Organization beneficiary, BigDecimal gross,
+                                          String currency, PaymentProvider provider, String providerMode,
+                                          boolean simulated) {
+        recordFullAmountCapture(CUSTOMER_ORDER_PAYMENT, paymentId, beneficiary, gross, currency,
+                provider, providerMode, simulated);
     }
 
     /**
@@ -157,6 +210,14 @@ public class FinancialLedgerService {
     @Transactional
     public void recordFullAmountCapture(String sourceType, UUID sourceId, Organization beneficiary,
                                         BigDecimal gross, String currency) {
+        recordFullAmountCapture(sourceType, sourceId, beneficiary, gross, currency,
+                null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void recordFullAmountCapture(String sourceType, UUID sourceId, Organization beneficiary,
+                                        BigDecimal gross, String currency, PaymentProvider provider,
+                                        String providerMode, boolean simulated) {
         if (sourceType == null || sourceType.isBlank() || sourceId == null || beneficiary == null) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "A payment ledger source and beneficiary are required");
         }
@@ -179,8 +240,10 @@ public class FinancialLedgerService {
         journal.setSourceId(sourceId);
         journal.setEventType(CAPTURE_EVENT);
         journal.setCurrency(normalizedCurrency);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
         journal.setDescription("M-Pesa collected for " + beneficiary.getName());
-        journal.setSimulated(false);
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, clearing, LedgerEntryDirection.DEBIT, normalizedGross, normalizedCurrency,
                 "Customer payment received by provider");
         addEntry(journal, payable, LedgerEntryDirection.CREDIT, normalizedGross, normalizedCurrency,
@@ -217,6 +280,13 @@ public class FinancialLedgerService {
     @Transactional
     public void settleGoodsFeeFromPayable(UUID paymentId, Organization organization,
                                           BigDecimal fee, String currency) {
+        settleGoodsFeeFromPayable(paymentId, organization, fee, currency, null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void settleGoodsFeeFromPayable(UUID paymentId, Organization organization, BigDecimal fee,
+                                          String currency, PaymentProvider provider, String providerMode,
+                                          boolean simulated) {
         if (paymentId == null || organization == null || fee == null || fee.signum() <= 0) {
             return;
         }
@@ -234,8 +304,10 @@ public class FinancialLedgerService {
         journal.setSourceId(paymentId);
         journal.setEventType(GOODS_FEE_SETTLED);
         journal.setCurrency(normalizedCurrency);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
         journal.setDescription("Goods fee settled to MyDistro");
-        journal.setSimulated(false);
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, payable, LedgerEntryDirection.DEBIT, normalizedFee, normalizedCurrency,
                 "Goods fee deducted from distributor payable");
         addEntry(journal, revenue, LedgerEntryDirection.CREDIT, normalizedFee, normalizedCurrency,
@@ -417,6 +489,10 @@ public class FinancialLedgerService {
         payout.setSourceId(settlement.getId());
         payout.setEventType(eventType);
         payout.setProviderReference(providerReference);
+        payout.setProvider(settlement.getProvider());
+        payout.setProviderMode(settlement.getProviderMode() != null ? settlement.getProviderMode()
+                : settlement.getSettlementBatch() == null ? "UNKNOWN"
+                : settlement.getSettlementBatch().getProviderMode());
         payout.setCurrency(currency);
         payout.setDescription("Confirmed supplier payout " + safeReference(providerReference));
         payout.setSimulated(false);
@@ -475,6 +551,8 @@ public class FinancialLedgerService {
         reversal.setSourceId(settlement.getId());
         reversal.setEventType(reversalEvent);
         reversal.setProviderReference(providerReference);
+        reversal.setProvider(payout.getProvider());
+        reversal.setProviderMode(payout.getProviderMode());
         reversal.setCurrency(payout.getCurrency());
         reversal.setDescription("Reversal of confirmed supplier payout " + safeReference(providerReference));
         reversal.setSimulated(false);
@@ -525,12 +603,23 @@ public class FinancialLedgerService {
      */
     @Transactional
     public boolean recordCustomerOrderPlatformHold(UUID paymentId, BigDecimal gross, String currency) {
+        return recordCustomerOrderPlatformHold(paymentId, gross, BigDecimal.ZERO, currency,
+                null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public boolean recordCustomerOrderPlatformHold(UUID paymentId, BigDecimal gross, BigDecimal providerFee,
+                                                   String currency, PaymentProvider provider,
+                                                   String providerMode, boolean simulated) {
         if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
                 CUSTOMER_ORDER_PAYMENT, paymentId, CAPTURE_EVENT).isPresent()) {
+            recordProviderFeeDeducted(CUSTOMER_ORDER_PAYMENT, paymentId, providerFee,
+                    currency, provider, providerMode, simulated);
             return false;
         }
         String normalizedCurrency = normalizeCurrency(currency);
         BigDecimal normalizedGross = requireCurrencyScale(gross, "gross", currencyScale(normalizedCurrency));
+        BigDecimal normalizedProviderFee = requireCurrencyScale(providerFee, "providerFee", currencyScale(normalizedCurrency));
         LedgerAccount clearing = platformAccount(LedgerAccountType.PROVIDER_CLEARING, normalizedCurrency);
         LedgerAccount holding = platformAccount(LedgerAccountType.PLATFORM_CLEARING, normalizedCurrency);
         LedgerJournal journal = new LedgerJournal();
@@ -539,18 +628,28 @@ public class FinancialLedgerService {
         journal.setEventType(CAPTURE_EVENT);
         journal.setCurrency(normalizedCurrency);
         journal.setDescription("Customer payment held for reconciliation");
-        journal.setSimulated(false);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, clearing, LedgerEntryDirection.DEBIT, normalizedGross, normalizedCurrency,
                 "Customer payment received by provider");
         addEntry(journal, holding, LedgerEntryDirection.CREDIT, normalizedGross, normalizedCurrency,
                 "Held until seller shares clear");
         assertBalanced(journal);
         journalRepository.save(journal);
+        recordProviderFeeDeducted(CUSTOMER_ORDER_PAYMENT, paymentId, normalizedProviderFee, normalizedCurrency,
+                provider, providerMode, simulated);
         return true;
     }
 
     @Transactional
     public void recordCustomerOrderPlatformFee(UUID orderId, BigDecimal fee, String currency) {
+        recordCustomerOrderPlatformFee(orderId, fee, currency, null, null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void recordCustomerOrderPlatformFee(UUID orderId, BigDecimal fee, String currency, UUID ruleId,
+                                              PaymentProvider provider, String providerMode, boolean simulated) {
         if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
                 "CUSTOMER_ORDER_SHARE", orderId, "PLATFORM_FEE").isPresent()) {
             return;
@@ -566,9 +665,12 @@ public class FinancialLedgerService {
         journal.setSourceType("CUSTOMER_ORDER_SHARE");
         journal.setSourceId(orderId);
         journal.setEventType("PLATFORM_FEE");
+        journal.setCommissionRuleId(ruleId);
         journal.setCurrency(normalizedCurrency);
         journal.setDescription("Customer order platform fee");
-        journal.setSimulated(false);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, holding, LedgerEntryDirection.DEBIT, normalizedFee, normalizedCurrency,
                 "Platform fee moved out of held customer funds");
         addEntry(journal, revenue, LedgerEntryDirection.CREDIT, normalizedFee, normalizedCurrency,
@@ -580,20 +682,37 @@ public class FinancialLedgerService {
     @Transactional
     public void recordCustomerOrderShareCleared(UUID shareId, Organization organization,
                                                 BigDecimal amount, String currency) {
+        recordCustomerOrderShareCleared(shareId, organization, amount, currency, null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void recordCustomerOrderShareCleared(UUID shareId, Organization organization, BigDecimal amount,
+                                                String currency, PaymentProvider provider, String providerMode,
+                                                boolean simulated) {
         if (organization == null) {
             throw new ApiException(ErrorCode.BAD_REQUEST, "A goods share needs a distributor");
         }
-        postShareRelease(shareId, "SHARE_CLEARED", organization, amount, currency, false);
+        postShareRelease(shareId, "SHARE_CLEARED", organization, amount, currency, false,
+                provider, providerMode, simulated);
     }
 
     @Transactional
     public void recordCustomerOrderDeliveryCleared(UUID shareId, Organization organization,
                                                    BigDecimal amount, String currency) {
-        postShareRelease(shareId, "DELIVERY_FEE_CLEARED", organization, amount, currency, true);
+        recordCustomerOrderDeliveryCleared(shareId, organization, amount, currency, null, "UNKNOWN", false);
+    }
+
+    @Transactional
+    public void recordCustomerOrderDeliveryCleared(UUID shareId, Organization organization, BigDecimal amount,
+                                                   String currency, PaymentProvider provider, String providerMode,
+                                                   boolean simulated) {
+        postShareRelease(shareId, "DELIVERY_FEE_CLEARED", organization, amount, currency, true,
+                provider, providerMode, simulated);
     }
 
     private void postShareRelease(UUID shareId, String event, Organization organization,
-                                  BigDecimal amount, String currency, boolean deliveryToPlatform) {
+                                  BigDecimal amount, String currency, boolean deliveryToPlatform,
+                                  PaymentProvider provider, String providerMode, boolean simulated) {
         if (journalRepository.findBySourceTypeAndSourceIdAndEventType(
                 "CUSTOMER_ORDER_SHARE", shareId, event).isPresent()) {
             return;
@@ -615,10 +734,12 @@ public class FinancialLedgerService {
         journal.setSourceId(shareId);
         journal.setEventType(event);
         journal.setCurrency(normalizedCurrency);
+        journal.setProvider(provider);
+        journal.setProviderMode(normalizeProviderMode(providerMode, provider, simulated));
         journal.setDescription(organization == null
                 ? "Delivery fee cleared to MyDistro"
                 : "Customer order share cleared to " + organization.getName());
-        journal.setSimulated(false);
+        journal.setSimulated(simulated || provider == PaymentProvider.DEMO);
         addEntry(journal, holding, LedgerEntryDirection.DEBIT, normalizedAmount, normalizedCurrency,
                 "Held customer funds released");
         addEntry(journal, credit, LedgerEntryDirection.CREDIT, normalizedAmount, normalizedCurrency,
@@ -639,7 +760,7 @@ public class FinancialLedgerService {
                 .orElseThrow(() -> new IllegalStateException("Organization ledger account could not be created"));
     }
 
-    private static FinancialBreakdown breakdownFromJournal(LedgerJournal journal) {
+    private FinancialBreakdown breakdownFromJournal(LedgerJournal journal) {
         BigDecimal gross = amountFor(journal, LedgerAccountType.PROVIDER_CLEARING, LedgerEntryDirection.DEBIT);
         if (gross == null || gross.signum() <= 0) {
             throw new ApiException(ErrorCode.CONFLICT, "Existing capture journal is incomplete");
@@ -648,9 +769,15 @@ public class FinancialLedgerService {
                 LedgerEntryDirection.CREDIT);
         BigDecimal commission = amountOrZero(journal, LedgerAccountType.PLATFORM_REVENUE,
                 LedgerEntryDirection.CREDIT);
-        BigDecimal providerFee = amountOrZero(journal, LedgerAccountType.PAYMENT_PROCESSING_PAYABLE,
+        BigDecimal legacyProviderFee = amountOrZero(journal, LedgerAccountType.PAYMENT_PROCESSING_PAYABLE,
                 LedgerEntryDirection.CREDIT);
-        if (gross.compareTo(supplier.add(commission).add(providerFee)) != 0) {
+        BigDecimal providerFee = journalRepository.findBySourceTypeAndSourceIdAndEventType(
+                journal.getSourceType(), journal.getSourceId(), "PROVIDER_FEE_DEDUCTED")
+                .map(feeJournal -> amountOrZero(feeJournal, LedgerAccountType.PAYMENT_PROCESSING_EXPENSE,
+                        LedgerEntryDirection.DEBIT)).orElse(legacyProviderFee);
+        BigDecimal currentSplit = supplier.add(commission);
+        BigDecimal legacySellerDeductedProviderFee = currentSplit.add(legacyProviderFee);
+        if (gross.compareTo(currentSplit) != 0 && gross.compareTo(legacySellerDeductedProviderFee) != 0) {
             throw new ApiException(ErrorCode.CONFLICT, "Existing capture journal is unbalanced");
         }
         return new FinancialBreakdown(gross, providerFee, commission, supplier,
@@ -690,6 +817,12 @@ public class FinancialLedgerService {
             throw new ApiException(ErrorCode.BAD_REQUEST,
                     field + " exceeds the minor-unit precision for the selected currency");
         }
+    }
+
+    private static String normalizeProviderMode(String mode, PaymentProvider provider, boolean simulated) {
+        if (simulated || provider == PaymentProvider.DEMO) return "DEMO";
+        String normalized = mode == null ? "" : mode.trim().toUpperCase(Locale.ROOT);
+        return "TEST".equals(normalized) || "LIVE".equals(normalized) ? normalized : "UNKNOWN";
     }
 
     private static void addEntry(LedgerJournal journal, LedgerAccount account, LedgerEntryDirection direction,

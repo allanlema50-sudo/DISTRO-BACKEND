@@ -41,6 +41,7 @@ public class ProductLifecycleService {
     private final OrganizationRepository organizationRepository;
     private final UserRepository userRepository;
     private final StockMovementRepository stockMovementRepository;
+    private final PayoutDestinationEligibilityService payoutEligibilityService;
 
     @Value("${app.product.image-max-size-bytes:5242880}")
     private long maxImageSize;
@@ -60,6 +61,9 @@ public class ProductLifecycleService {
                 && actor.role() != com.example.distrobackend.Domain.enums.UserRole.MANUFACTURER_ADMIN) {
             throw new ApiException(ErrorCode.ROLE_NOT_ALLOWED,
                     "Only a manufacturer administrator may publish or discontinue products");
+        }
+        if (request.getPublicationStatus() == ProductPublicationStatus.PUBLISHED) {
+            payoutEligibilityService.requireAnyEnabledDestination(manufacturer.getId());
         }
         String sku = normalize(request.getSku());
         if (stockItemRepository.existsByOrganization_IdAndSkuIgnoreCase(manufacturer.getId(), sku)) {
@@ -166,6 +170,9 @@ public class ProductLifecycleService {
                 && !imageRepository.existsById(productId)) {
             throw new ApiException(ErrorCode.BAD_REQUEST,
                     "A product image is required before publishing");
+        }
+        if (status == ProductPublicationStatus.PUBLISHED) {
+            payoutEligibilityService.requireAnyEnabledDestination(manufacturer.getId());
         }
         item.setPublicationStatus(status);
         item.setActive(status == ProductPublicationStatus.PUBLISHED);

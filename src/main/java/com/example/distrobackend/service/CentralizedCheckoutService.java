@@ -53,6 +53,7 @@ public class CentralizedCheckoutService {
     private final PurchaseOrderShipmentRepository purchaseOrderShipmentRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final PaystackPaymentService paystackPaymentService;
+    private final PayoutDestinationEligibilityService payoutEligibilityService;
     @Qualifier("darajaRestTemplate") private final RestTemplate darajaRestTemplate;
 
     @Value("${logiflow.marketplace-checkout.enabled:false}") private boolean marketplaceCheckoutEnabled;
@@ -61,6 +62,7 @@ public class CentralizedCheckoutService {
     @Value("${logiflow.demo-payments.outcome:SUCCESS}") private String demoOutcome;
     @Value("${logiflow.demo-payments.confirmation-delay-seconds:3}") private long confirmationDelaySeconds;
     @Value("${mpesa.base-url:https://sandbox.safaricom.co.ke}") private String mpesaBaseUrl;
+    @Value("${mpesa.mode:TEST}") private String mpesaMode;
     @Value("${mpesa.auth-url}") private String mpesaAuthUrl;
     @Value("${mpesa.stk-push-url}") private String mpesaStkPushUrl;
     @Value("${mpesa.stk-query-url}") private String mpesaStkQueryUrl;
@@ -194,6 +196,15 @@ public class CentralizedCheckoutService {
                     "method must be MPESA_SANDBOX, MPESA, PAYSTACK, PAYSTACK_CARD, PAYSTACK_MOBILE_MONEY, "
                             + "PAYSTACK_PESALINK, PAYSTACK_BANK_TRANSFER, DEMO, DEMO_MPESA, or DEMO_CARD");
         };
+        if (!demo) {
+            PaymentProvider collectionProvider = paystack ? PaymentProvider.PAYSTACK : PaymentProvider.DARAJA;
+            String collectionMode = payoutEligibilityService.modeFor(collectionProvider);
+            checkoutItemRepository.findByCheckout_Id(checkout.getId()).stream()
+                    .map(CheckoutItem::getSupplierOrganization)
+                    .filter(Objects::nonNull).map(Organization::getId).distinct()
+                    .forEach(supplierId -> payoutEligibilityService.requireDestination(
+                            supplierId, collectionProvider, collectionMode));
+        }
         int mpesaAmount = (!demo && !paystack) ? requireWholeKes(checkout.getTotalAmount(), checkout.getCurrency()) : 0;
         String idempotencyKey = clean(idempotencyHeader) != null ? clean(idempotencyHeader) : clean(request.idempotencyKey());
         CheckoutPaymentAttemptStore.StartResult attempt = paymentAttemptStore.start(checkoutId,
@@ -237,7 +248,7 @@ public class CentralizedCheckoutService {
         } else if (!demo) {
             DarajaStkResult result;
             try {
-                paymentAttemptStore.prepareDaraja(attempt.paymentId());
+                paymentAttemptStore.prepareDaraja(attempt.paymentId(), normalizeMpesaMode(mpesaMode));
                 result = initiateDaraja(attempt.paymentId(), checkout.getCheckoutReference(),
                         request.phoneNumber(), mpesaAmount);
             } catch (StkPushOutcomeUnknownException ex) {
@@ -473,6 +484,7 @@ public class CentralizedCheckoutService {
                 checkoutRepository.save(payment.getCheckout());
                 return;
             }
+            applyProviderFee(payment, webhook.feesMinor());
             payment.setStatus(CheckoutPaymentStatus.SUCCESS);
             payment.setConfirmedAt(OffsetDateTime.now());
             payment.setFailureReason(null);
@@ -511,6 +523,7 @@ public class CentralizedCheckoutService {
             }
             payment.setStatus(CheckoutPaymentStatus.SUCCESS);
             payment.setConfirmedAt(OffsetDateTime.now());
+            applyProviderFee(payment, verification.feesMinor());
             payment.setFailureReason(null);
             payment.setProviderNextVerificationAt(null);
             payment.setProviderLastVerificationError(null);
@@ -712,22 +725,41 @@ public class CentralizedCheckoutService {
     }
 
     private void recordAllocations(CheckoutPayment payment) {
-        for (PurchaseOrder order : purchaseOrderRepository.findByCheckout_Id(payment.getCheckout().getId())) {
+        List<PurchaseOrder> orders = purchaseOrderRepository.findByCheckout_Id(payment.getCheckout().getId()).stream()
+                .sorted(java.util.Comparator.comparing(PurchaseOrder::getId)).toList();
+        BigDecimal totalGross = orders.stream().map(PurchaseOrder::getTotalAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalProviderFee = payment.getProviderFeeAmount() == null
+                ? BigDecimal.ZERO : payment.getProviderFeeAmount();
+        BigDecimal remainingProviderFee = totalProviderFee;
+        int currencyScale = currencyScale(payment.getCurrency());
+        for (int index = 0; index < orders.size(); index++) {
+            PurchaseOrder order = orders.get(index);
+            BigDecimal providerFeeShare = totalProviderFee.signum() == 0 ? BigDecimal.ZERO.setScale(currencyScale)
+                    : index == orders.size() - 1 ? remainingProviderFee
+                    : totalProviderFee.multiply(order.getTotalAmount())
+                            .divide(totalGross, currencyScale, java.math.RoundingMode.HALF_UP);
+            remainingProviderFee = remainingProviderFee.subtract(providerFeeShare);
             PaymentAllocation allocation = new PaymentAllocation();
             allocation.setPayment(payment);
             allocation.setPurchaseOrder(order);
             allocation.setSupplierOrganization(order.getSupplierOrganization());
             allocation.setGrossAmount(order.getTotalAmount());
-            allocation.setProviderFee(BigDecimal.ZERO);
+            allocation.setProviderFee(providerFeeShare);
+            allocation.setProviderFeeStatus(payment.getProviderFeeAmount() == null
+                    ? "NOT_REPORTED" : "PROVIDER_REPORTED");
             allocation.setCommission(BigDecimal.ZERO);
             allocation.setSupplierAmount(order.getTotalAmount());
             allocation.setCurrency(order.getCurrency());
             allocation.setDemo(payment.isDemo());
+            allocation.setProviderMode(payment.isDemo() ? "DEMO"
+                    : payment.getProviderMode() == null ? "UNKNOWN" : payment.getProviderMode());
             allocation = allocationRepository.save(allocation);
             if (!payment.isDemo()) {
                 FinancialLedgerService.FinancialBreakdown breakdown = financialLedgerService.recordCapturedPayment(
                         "CHECKOUT_ALLOCATION", allocation.getId(), order.getSupplierOrganization(),
-                        allocation.getGrossAmount(), allocation.getProviderFee(), allocation.getCurrency(), false);
+                        allocation.getGrossAmount(), allocation.getProviderFee(), allocation.getCurrency(),
+                        payment.getProvider(), allocation.getProviderMode(), false);
                 allocation.setProviderFee(breakdown.providerFee());
                 allocation.setCommission(breakdown.commission());
                 allocation.setSupplierAmount(breakdown.supplierAmount());
@@ -745,6 +777,17 @@ public class CentralizedCheckoutService {
                     : "Checkout allocation recorded; supplier payout has not been confirmed");
             supplierSettlementRepository.save(settlement);
         }
+    }
+
+    private static void applyProviderFee(CheckoutPayment payment, Long feeMinor) {
+        if (feeMinor == null || feeMinor < 0) return;
+        payment.setProviderFeeAmount(BigDecimal.valueOf(feeMinor, currencyScale(payment.getCurrency())));
+    }
+
+    private static int currencyScale(String currency) {
+        int scale = java.util.Currency.getInstance(currency).getDefaultFractionDigits();
+        if (scale < 0) throw new IllegalArgumentException("Currency has no minor unit scale");
+        return scale;
     }
 
     private void cancelAndRelease(Checkout checkout) {
@@ -839,6 +882,11 @@ public class CentralizedCheckoutService {
         }
     }
 
+    private static String normalizeMpesaMode(String mode) {
+        String normalized = mode == null ? "" : mode.trim().toUpperCase(Locale.ROOT);
+        return "TEST".equals(normalized) || "LIVE".equals(normalized) ? normalized : "UNKNOWN";
+    }
+
     private CheckoutResponse response(Checkout checkout) {
         CheckoutPayment payment = checkout.getPayment();
         CheckoutResponse.Payment paymentResponse = payment == null ? null : paymentResponse(checkout, payment);
@@ -897,8 +945,9 @@ public class CentralizedCheckoutService {
         SupplierSettlement settlement = supplierSettlementRepository.findByAllocation_Id(allocation.getId()).orElse(null);
         return new CheckoutResponse.Allocation(allocation.getId(), allocation.getPurchaseOrder().getId(),
                 allocation.getSupplierOrganization().getId(), safeName(allocation.getSupplierOrganization().getName()),
-                allocation.getGrossAmount(), allocation.getProviderFee(), allocation.getCommission(), allocation.getSupplierAmount(),
-                allocation.getCurrency(), allocation.isDemo(), settlement == null ? "PENDING" : settlement.getStatus().name(),
+                allocation.getGrossAmount(), allocation.getProviderFee(), allocation.getProviderFeeStatus(),
+                allocation.getCommission(), allocation.getSupplierAmount(), allocation.getCurrency(), allocation.isDemo(),
+                allocation.getProviderMode(), settlement == null ? "PENDING" : settlement.getStatus().name(),
                 settlement == null ? null : settlement.getNote());
     }
 

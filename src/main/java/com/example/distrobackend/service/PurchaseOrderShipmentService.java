@@ -45,6 +45,7 @@ import com.example.distrobackend.repository.UserRepository;
 import com.example.distrobackend.repository.WarehouseRepository;
 import com.example.distrobackend.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -82,6 +83,7 @@ public class PurchaseOrderShipmentService {
     private final TripRepository tripRepository;
     private final TripStatusHistoryRepository tripStatusHistoryRepository;
     private final com.example.distrobackend.repository.ResellerListingRepository resellerListingRepository;
+    private final ObjectProvider<TripService> tripHandover;
 
     /**
      * Creates the existing manufacturer shipment record once a centralized
@@ -643,11 +645,43 @@ public class PurchaseOrderShipmentService {
         shipment.setReceiptNote(trimToNull(request == null ? null : request.note()));
         shipment.setLastUpdatedBy(userRepository.getReferenceById(actor.userId()));
         shipmentRepository.save(shipment);
+        if (purchaseOrder.getStatus() != PurchaseOrderStatus.FULFILLED) {
+            purchaseOrder.setStatus(PurchaseOrderStatus.FULFILLED);
+            purchaseOrder.setFulfilledAt(now);
+            purchaseOrderRepository.save(purchaseOrder);
+        }
+        closeManufacturerHandover(shipment);
         notifyOrganizationAdministrators(purchaseOrder.getSupplierOrganization(),
                 "Shipment received", "The distributor received shipment for purchase order "
                         + purchaseOrder.getPurchaseOrderNumber() + ".",
                 NotificationPriority.MEDIUM, shipment.getId());
         return PurchaseOrderShipmentResponse.from(shipment);
+    }
+
+    /**
+     * The distributor's receipt is enough to fulfill the order when the driver
+     * has not entered the delivery code yet. A code entered first already
+     * fulfilled it, and the receipt still adds the goods to distributor stock.
+     */
+    private void closeManufacturerHandover(PurchaseOrderShipment shipment) {
+        java.util.Optional<UUID> groupId = shipmentGroupRepository.findIdByShipmentId(shipment.getId());
+        if (groupId == null || groupId.isEmpty()) return;
+        java.util.Optional<PurchaseOrderShipmentGroup> found = shipmentGroupRepository.findForDeliveryCode(groupId.get());
+        if (found != null) {
+            found.ifPresent(group -> {
+                boolean closed = group.getShipments().stream().allMatch(member ->
+                        member.getId().equals(shipment.getId())
+                                || member.getStatus() == PurchaseOrderShipmentStatus.RECEIVED
+                                || member.getStatus() == PurchaseOrderShipmentStatus.CANCELLED);
+                if (closed && group.getStatus() != ManufacturerShipmentStatus.RECEIVED) {
+                    group.setStatus(ManufacturerShipmentStatus.RECEIVED);
+                    shipmentGroupRepository.save(group);
+                }
+            });
+        }
+        if (tripHandover == null) return;
+        TripService handover = tripHandover.getIfAvailable();
+        if (handover != null) handover.completeManufacturerHandover(groupId.get());
     }
 
     private void updateConsolidationStatus(PurchaseOrderShipment shipment,

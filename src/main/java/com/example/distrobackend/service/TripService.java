@@ -1298,6 +1298,28 @@ public class TripService {
                 && !(latitude == 0d && longitude == 0d);
     }
 
+    /**
+     * Completes the manufacturer stop when the distributor records receipt
+     * before the driver enters the delivery code.
+     */
+    @Transactional
+    public void completeManufacturerHandover(UUID groupId) {
+        PurchaseOrderShipmentGroup group = purchaseOrderShipmentGroupRepository.findForDeliveryCode(groupId)
+                .orElse(null);
+        if (group == null || group.getTrip() == null) return;
+        Trip trip = tripRepository.findById(group.getTrip().getId()).orElse(null);
+        if (trip == null || (trip.getStatus() != TripStatus.ONGOING && trip.getStatus() != TripStatus.DELAYED)) {
+            return;
+        }
+        TripStop stop = trip.getStops().stream()
+                .filter(candidate -> candidate.getPurchaseOrderShipmentGroup() != null
+                        && groupId.equals(candidate.getPurchaseOrderShipmentGroup().getId()))
+                .findFirst()
+                .orElse(null);
+        if (stop == null || stop.getStatus() == StopStatus.COMPLETED) return;
+        completeConfirmedStop(trip, stop);
+    }
+
     private Trip completeConfirmedStop(Trip trip, TripStop stop) {
         stop.setStatus(StopStatus.COMPLETED);
         trip.getStops().stream()

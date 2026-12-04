@@ -72,6 +72,10 @@ public class CustomerOrderReconciliationService {
                     payment.getId(), order.getOrganization(), payment.getAmount(), payment.getCurrency(),
                     payment.getProvider(), payment.getProviderMode(),
                     payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
+            financialLedgerService.recordProviderFeeDeducted("CUSTOMER_ORDER_PAYMENT", payment.getId(),
+                    payment.getProviderFeeAmount(), payment.getCurrency(), payment.getProvider(),
+                    payment.getProviderMode(),
+                    payment.getProvider() == com.example.distrobackend.Domain.enums.PaymentProvider.DEMO);
             return;
         }
         reconcile(order.getId(), payment);
@@ -98,7 +102,8 @@ public class CustomerOrderReconciliationService {
         CommissionRuleService.CommissionDecision commission = commissionRuleService.resolve(
                 order.getOrganization().getType(), payment.getCurrency(),
                 payment.getConfirmedAt() == null ? OffsetDateTime.now() : payment.getConfirmedAt());
-        BigDecimal platformFee = commission.calculate(goods, BigDecimal.ZERO).commission();
+        BigDecimal platformFee = goods.signum() <= 0 ? BigDecimal.ZERO
+                : commission.calculate(goods, BigDecimal.ZERO).commission();
         CustomerOrderShareMath.Split split = CustomerOrderShareMath.splitWithFee(goods, delivery, platformFee, 2);
         String providerMode = payment.getProviderMode() == null ? "UNKNOWN" : payment.getProviderMode();
         BigDecimal providerFee = payment.getProviderFeeAmount() == null

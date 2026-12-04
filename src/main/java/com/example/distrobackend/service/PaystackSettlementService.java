@@ -415,7 +415,7 @@ public class PaystackSettlementService {
         SettlementBatchResponse observedBatch = dispatchStore.getBatch(batchId);
         PaymentProvider provider = parseProvider(observedBatch.provider());
         requireTransfersEnabled(provider);
-        List<UUID> settlementIds = dispatchStore.beginBatch(batchId, observedBatch.providerMode());
+        List<UUID> settlementIds = dispatchStore.beginBatch(batchId, providerMode(provider));
         settlementIds.forEach(id -> dispatchAttempt(id, false));
         return dispatchStore.finishBatch(batchId);
     }
@@ -554,8 +554,12 @@ public class PaystackSettlementService {
         }
     }
 
-    public void processDarajaB2cCallback(com.fasterxml.jackson.databind.JsonNode payload, boolean timeout) {
+    public void processDarajaB2cCallback(tools.jackson.databind.JsonNode payload, boolean timeout) {
         dispatchStore.processDarajaB2cCallback(payload, timeout);
+    }
+
+    public void markStaleDarajaAttemptUnknown(UUID attemptId) {
+        dispatchStore.markStaleDarajaAttemptUnknown(attemptId);
     }
 
     public void manuallyResolveDarajaAttempt(AuthenticatedUser actor, UUID settlementId, UUID attemptId,

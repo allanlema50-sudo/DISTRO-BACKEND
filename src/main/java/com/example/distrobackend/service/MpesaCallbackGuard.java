@@ -107,10 +107,9 @@ public class MpesaCallbackGuard {
     public void verifyIp(String remoteAddress) {
         Set<String> allowed = allowedAddresses();
         if (allowed.isEmpty()) {
-            // Daraja sandbox has no stable production callback ranges. The shared
-            // callback token is still mandatory; production-mode callbacks require
-            // the Safaricom IP allowlist configured by the operator.
-            if (allowlistRequired && "LIVE".equalsIgnoreCase(mpesaMode)) {
+            // Fail closed whenever the operator requires IP filtering. Sandbox
+            // deployments can opt out explicitly with the property set to false.
+            if (allowlistRequired) {
                 throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
                         "M-Pesa callback IP allowlist is not configured");
             }

@@ -33,6 +33,13 @@ public interface SupplierPayoutAttemptRepository extends JpaRepository<SupplierP
                                          @Param("checkedBefore") OffsetDateTime checkedBefore,
                                          Pageable pageable);
 
+    @Query("select a.id from SupplierPayoutAttempt a where a.settlement.provider = "
+            + "com.example.distrobackend.Domain.enums.PaymentProvider.DARAJA and a.status = "
+            + "com.example.distrobackend.Domain.enums.SupplierPayoutAttemptStatus.PROCESSING "
+            + "and a.startedAt <= :startedBefore order by a.startedAt asc")
+    List<UUID> findStaleDarajaProcessingAttemptIds(@Param("startedBefore") OffsetDateTime startedBefore,
+                                                   Pageable pageable);
+
     Optional<SupplierPayoutAttempt> findByProviderReference(String reference);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

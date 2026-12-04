@@ -13,6 +13,7 @@ import com.example.distrobackend.integration.notification.EmailProviderClient;
 import lombok.extern.slf4j.Slf4j;
 import com.example.distrobackend.Domain.enums.UserStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;

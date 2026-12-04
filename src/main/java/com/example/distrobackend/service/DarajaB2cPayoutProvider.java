@@ -2,7 +2,7 @@ package com.example.distrobackend.service;
 
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -76,15 +76,15 @@ public class DarajaB2cPayoutProvider {
             ResponseEntity<JsonNode> response = restTemplate.postForEntity(payoutUrl,
                     new HttpEntity<>(body, headers), JsonNode.class);
             JsonNode root = response.getBody();
-            if (root == null || !"0".equals(root.path("ResponseCode").asText(""))) {
+            if (root == null || !"0".equals(textOrDefault(root.path("ResponseCode"), ""))) {
                 throw new DarajaOutcomeUnknownException("Daraja returned an incomplete B2C acknowledgement");
             }
-            String originatorId = root.path("OriginatorConversationID").asText("");
+            String originatorId = textOrDefault(root.path("OriginatorConversationID"), "");
             if (!reference.equals(originatorId)) {
                 throw new DarajaOutcomeUnknownException("Daraja returned a mismatched B2C reference");
             }
             return new Ack(originatorId, nullableText(root.path("ConversationID")),
-                    root.path("ResponseDescription").asText("Request accepted"));
+                    textOrDefault(root.path("ResponseDescription"), "Request accepted"));
         } catch (HttpStatusCodeException ex) {
             if (ex.getStatusCode().is5xxServerError()) {
                 throw new DarajaOutcomeUnknownException("Daraja B2C outcome is unknown", ex);
@@ -109,18 +109,23 @@ public class DarajaB2cPayoutProvider {
             String token = response.getBody() == null ? null
                     : nullableText(response.getBody().path("access_token"));
             if (token == null || token.isBlank()) {
-                throw new DarajaOutcomeUnknownException("Daraja authentication response was incomplete");
+                throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
+                        "Daraja authentication response was incomplete");
             }
             return token;
+        } catch (HttpStatusCodeException ex) {
+            throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
+                    "Daraja authentication was rejected; verify the OAuth credentials and environment");
         } catch (RestClientException ex) {
-            throw new DarajaOutcomeUnknownException("Daraja authentication outcome is unknown", ex);
+            throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
+                    "Daraja authentication could not be completed before the payout request");
         }
     }
 
     private void requireConfigured() {
         if (!enabled || isBlank(consumerKey) || isBlank(consumerSecret) || isBlank(initiatorName)
                 || isBlank(securityCredential) || isBlank(shortcode) || isBlank(resultUrl)
-                || isBlank(timeoutUrl) || !payoutUrl.startsWith("https://")) {
+                || isBlank(timeoutUrl) || !isHttps(payoutUrl) || !isHttps(authUrl)) {
             throw new ApiException(ErrorCode.PAYMENT_NOT_CONFIGURED,
                     "Daraja B2C is disabled or its credentials/callback URLs are incomplete");
         }
@@ -140,8 +145,21 @@ public class DarajaB2cPayoutProvider {
 
     private static boolean isBlank(String value) { return value == null || value.isBlank(); }
 
+    private static boolean isHttps(String value) {
+        try {
+            return "https".equalsIgnoreCase(URI.create(value).getScheme());
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private static String textOrDefault(JsonNode node, String fallback) {
+        String value = nullableText(node);
+        return value == null || value.isBlank() ? fallback : value;
+    }
+
     private static String nullableText(JsonNode node) {
-        return node == null || node.isNull() || node.isMissingNode() ? null : node.asText();
+        return node == null || node.isNull() || node.isMissingNode() ? null : node.asString();
     }
 
     public record Ack(String originatorConversationId, String conversationId, String description) {}

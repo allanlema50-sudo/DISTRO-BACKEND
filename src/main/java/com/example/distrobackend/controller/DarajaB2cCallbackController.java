@@ -2,7 +2,7 @@ package com.example.distrobackend.controller;
 
 import com.example.distrobackend.service.MpesaCallbackGuard;
 import com.example.distrobackend.service.PaystackSettlementService;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;

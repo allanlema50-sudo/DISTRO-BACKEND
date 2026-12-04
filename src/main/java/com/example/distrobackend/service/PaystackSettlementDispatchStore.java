@@ -9,7 +9,7 @@ import com.example.distrobackend.Domain.enums.SettlementBatchStatus;
 import com.example.distrobackend.Domain.enums.SupplierPayoutAttemptStatus;
 import com.example.distrobackend.Domain.enums.SupplierSettlementStatus;
 import com.example.distrobackend.Domain.enums.PaymentProvider;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.example.distrobackend.Domain.enums.RefundStatus;
 import com.example.distrobackend.Exception.ApiException;
 import com.example.distrobackend.Exception.ErrorCode;
@@ -166,7 +166,9 @@ public class PaystackSettlementDispatchStore {
         int attemptNumber = Math.max(settlement.getPayoutAttempts(), attemptRepository
                 .findTopBySettlement_IdOrderByAttemptNumberDesc(settlementId)
                 .map(SupplierPayoutAttempt::getAttemptNumber).orElse(0)) + 1;
-        String reference = "LF" + UUID.randomUUID().toString().replace("-", "").substring(0, 18);
+        String reference = settlement.getProvider() == PaymentProvider.PAYSTACK
+                ? "lfp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+                : "LF" + UUID.randomUUID().toString().replace("-", "").substring(0, 18);
         OffsetDateTime now = OffsetDateTime.now();
         SupplierPayoutAttempt payoutAttempt = new SupplierPayoutAttempt();
         payoutAttempt.setSettlement(settlement);
@@ -188,6 +190,7 @@ public class PaystackSettlementDispatchStore {
         settlement.setLastAttemptAt(now);
         settlement.setLastStatusCheckAt(null);
         settlement.setFailureReason(null);
+        settlement.setProviderTransferCode(null);
         settlementRepository.saveAndFlush(settlement);
         batch.setStatus(SettlementBatchStatus.PROCESSING);
         batchRepository.save(batch);
@@ -205,10 +208,16 @@ public class PaystackSettlementDispatchStore {
         SupplierPayoutAttempt payoutAttempt = attemptRepository
                 .findByProviderReferenceForUpdate(attempt.reference()).orElse(null);
         if (settlement == null || payoutAttempt == null || settlement.getProvider() != PaymentProvider.DARAJA
-                || payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING) return;
+                || (payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING
+                    && payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN)) return;
         payoutAttempt.setProviderTransferCode(conversationId);
-        settlement.setProviderTransferCode(conversationId);
-        settlement.setFailureReason("Daraja accepted the B2C request; waiting for its result callback");
+        boolean currentAttempt = attempt.reference().equals(settlement.getPayoutReference());
+        if (currentAttempt) {
+            settlement.setProviderTransferCode(conversationId);
+            if (payoutAttempt.getStatus() == SupplierPayoutAttemptStatus.PROCESSING) {
+                settlement.setFailureReason("Daraja accepted the B2C request; waiting for its result callback");
+            }
+        }
         attemptRepository.save(payoutAttempt);
         settlementRepository.saveAndFlush(settlement);
         refreshBatch(batch);
@@ -225,6 +234,27 @@ public class PaystackSettlementDispatchStore {
         payoutAttempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
         payoutAttempt.setFailureReason("Daraja B2C outcome is unknown; query or callback reconciliation is required");
         settlement.setFailureReason(payoutAttempt.getFailureReason());
+        attemptRepository.save(payoutAttempt);
+        settlementRepository.saveAndFlush(settlement);
+        refreshBatch(batch);
+    }
+
+    @Transactional
+    public void markStaleDarajaAttemptUnknown(UUID attemptId) {
+        SupplierPayoutAttempt observedAttempt = attemptRepository.findById(attemptId).orElse(null);
+        if (observedAttempt == null || observedAttempt.getSettlement() == null
+                || observedAttempt.getSettlement().getProvider() != PaymentProvider.DARAJA) return;
+        SupplierSettlement observed = observedAttempt.getSettlement();
+        if (observed.getSettlementBatch() == null) return;
+        SettlementBatch batch = lockBatch(observed.getSettlementBatch().getId());
+        SupplierSettlement settlement = settlementRepository.findByIdForUpdate(observed.getId()).orElse(null);
+        SupplierPayoutAttempt payoutAttempt = attemptRepository.findByIdForUpdate(attemptId).orElse(null);
+        if (settlement == null || payoutAttempt == null
+                || payoutAttempt.getStatus() != SupplierPayoutAttemptStatus.PROCESSING) return;
+        String reason = "Daraja B2C result was not recorded before the recovery timeout; verify Safaricom evidence";
+        payoutAttempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
+        payoutAttempt.setFailureReason(reason);
+        settlement.setFailureReason(reason);
         attemptRepository.save(payoutAttempt);
         settlementRepository.saveAndFlush(settlement);
         refreshBatch(batch);
@@ -254,8 +284,8 @@ public class PaystackSettlementDispatchStore {
                     && attempt.getStatus() != SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN)) return;
 
         String callbackConversationId = nullableText(result.path("ConversationID"));
-        if (callbackConversationId != null && settlement.getProviderTransferCode() != null
-                && !callbackConversationId.equals(settlement.getProviderTransferCode())) {
+        if (callbackConversationId != null && attempt.getProviderTransferCode() != null
+                && !callbackConversationId.equals(attempt.getProviderTransferCode())) {
             attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
             attempt.setFailureReason("Daraja result conversation did not match the accepted B2C request");
             settlement.setFailureReason(attempt.getFailureReason());
@@ -270,7 +300,12 @@ public class PaystackSettlementDispatchStore {
             attempt.setFailureReason("Daraja B2C timed out; payout status remains unresolved");
             settlement.setFailureReason(attempt.getFailureReason());
         } else {
-            if (!result.hasNonNull("ResultCode")) {
+            String rawResultCode = nullableText(result.path("ResultCode"));
+            Integer resultCode;
+            try {
+                if (rawResultCode == null || rawResultCode.isBlank()) throw new NumberFormatException();
+                resultCode = Integer.valueOf(rawResultCode);
+            } catch (NumberFormatException ex) {
                 attempt.setStatus(SupplierPayoutAttemptStatus.OUTCOME_UNKNOWN);
                 attempt.setFailureReason("Daraja result callback did not contain a conclusive result code");
                 settlement.setFailureReason(attempt.getFailureReason());
@@ -279,10 +314,9 @@ public class PaystackSettlementDispatchStore {
                 refreshBatch(batch);
                 return;
             }
-            int resultCode = result.path("ResultCode").asInt(-1);
             if (resultCode != 0) {
                 attempt.setStatus(SupplierPayoutAttemptStatus.FAILED);
-                attempt.setFailureReason(result.path("ResultDesc").asText("Daraja reported a failed B2C payout"));
+                attempt.setFailureReason(textOrDefault(result.path("ResultDesc"), "Daraja reported a failed B2C payout"));
                 attempt.setCompletedAt(OffsetDateTime.now());
                 if (reference.equals(settlement.getPayoutReference())) {
                     settlement.setStatus(SupplierSettlementStatus.FAILED);
@@ -392,7 +426,12 @@ public class PaystackSettlementDispatchStore {
     }
 
     private static String nullableText(JsonNode node) {
-        return node == null || node.isNull() || node.isMissingNode() ? null : node.asText();
+        return node == null || node.isNull() || node.isMissingNode() ? null : node.asString();
+    }
+
+    private static String textOrDefault(JsonNode node, String fallback) {
+        String value = nullableText(node);
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     @Transactional

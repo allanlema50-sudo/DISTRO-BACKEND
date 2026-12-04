@@ -57,7 +57,7 @@ public class CustomerPaymentWalletService {
             }
             Order order = payment.getOrder();
             BigDecimal goods = scale(order.getSubtotalAmount() != null ? order.getSubtotalAmount() : payment.getAmount());
-            if (goods == null || goods.signum() < 0) {
+            if (goods == null || goods.signum() <= 0) {
                 continue;
             }
             CommissionRuleService.CommissionDecision decision = commissionRuleService.resolve(

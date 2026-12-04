@@ -45,9 +45,9 @@ public interface SupplierSettlementRepository extends JpaRepository<SupplierSett
             @Param("batchSize") int batchSize);
     @Query(value = "select s.id from supplier_settlements s "
             + "join settlement_batches b on b.id = s.settlement_batch_id "
-            + "where s.provider = 'PAYSTACK' and s.status = 'PENDING' and b.status = 'PROCESSING' "
+            + "where s.provider in ('PAYSTACK', 'DARAJA') and s.status = 'PENDING' and b.status = 'PROCESSING' "
             + "order by s.created_at asc limit :batchSize", nativeQuery = true)
-    List<UUID> findPendingPaystackSettlementsInProcessingBatches(@Param("batchSize") int batchSize);
+    List<UUID> findPendingSettlementsInProcessingBatches(@Param("batchSize") int batchSize);
     @Query(value = "select eligible.id from ("
             + "select s.id, sh.received_at as eligible_at, s.created_at "
             + "from supplier_settlements s "

@@ -264,6 +264,9 @@ public class CustomerOrderPaystackPaymentService {
         } else {
             financialLedgerService.recordCustomerOrderCapture(payment.getId(), order.getOrganization(),
                     payment.getAmount(), payment.getCurrency(), payment.getProvider(), payment.getProviderMode(), false);
+            financialLedgerService.recordProviderFeeDeducted("CUSTOMER_ORDER_PAYMENT", payment.getId(),
+                    payment.getProviderFeeAmount(), payment.getCurrency(), payment.getProvider(),
+                    payment.getProviderMode(), false);
         }
     }
 

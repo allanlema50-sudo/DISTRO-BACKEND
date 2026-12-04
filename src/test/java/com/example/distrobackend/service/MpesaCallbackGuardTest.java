@@ -63,8 +63,18 @@ class MpesaCallbackGuardTest {
     }
 
     @Test
-    void sandboxCanUseTokenGuardWithoutProductionSafaricomIpRanges() {
+    void requiredAllowlistFailsClosedInSandboxToo() {
         ReflectionTestUtils.setField(guard, "allowlistRequired", true);
+        ReflectionTestUtils.setField(guard, "mpesaMode", "TEST");
+
+        assertThatThrownBy(() -> guard.verifyCustomerCallback(null, "callback-secret", "127.0.0.1"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("allowlist");
+    }
+
+    @Test
+    void sandboxMayExplicitlyOptOutOfIpAllowlist() {
+        ReflectionTestUtils.setField(guard, "allowlistRequired", false);
         ReflectionTestUtils.setField(guard, "mpesaMode", "TEST");
 
         guard.verifyCustomerCallback(null, "callback-secret", "127.0.0.1");

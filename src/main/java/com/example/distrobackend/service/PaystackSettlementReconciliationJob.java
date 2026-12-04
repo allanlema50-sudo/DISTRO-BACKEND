@@ -72,7 +72,7 @@ public class PaystackSettlementReconciliationJob {
     public void resumeUndispatchedApprovedBatchMembers() {
         int limit = Math.max(1, Math.min(batchSize, 500));
         for (var settlementId : settlementRepository
-                .findPendingPaystackSettlementsInProcessingBatches(limit)) {
+                .findPendingSettlementsInProcessingBatches(limit)) {
             try {
                 settlementService.resumePendingSettlement(settlementId);
             } catch (RuntimeException ex) {
@@ -80,4 +80,22 @@ public class PaystackSettlementReconciliationJob {
             }
         }
     }
+
+    @Scheduled(fixedDelayString = "${paystack.settlement.reconciliation.scan-ms:60000}")
+    public void surfaceStaleDarajaAttemptsForOperatorReview() {
+        long timeoutMs = Math.max(60_000L, staleDarajaTimeoutMs);
+        OffsetDateTime cutoff = OffsetDateTime.now().minusNanos(timeoutMs * 1_000_000L);
+        int limit = Math.max(1, Math.min(batchSize, 500));
+        for (var attemptId : payoutAttemptRepository.findStaleDarajaProcessingAttemptIds(cutoff,
+                org.springframework.data.domain.PageRequest.of(0, limit))) {
+            try {
+                settlementService.markStaleDarajaAttemptUnknown(attemptId);
+            } catch (RuntimeException ex) {
+                log.warn("Could not mark stale Daraja payout attempt {} for operator review", attemptId, ex);
+            }
+        }
+    }
+
+    @Value("${mpesa.b2c.unknown-outcome-timeout-ms:600000}")
+    private long staleDarajaTimeoutMs;
 }

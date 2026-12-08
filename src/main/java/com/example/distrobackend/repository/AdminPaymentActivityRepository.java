@@ -64,15 +64,15 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
             JOIN orders o ON o.id = p.order_id
             JOIN organizations org ON org.id = o.organization_id
             JOIN users customer ON customer.id = o.customer_id
-            WHERE (:fromInclusive IS NULL OR p.initiated_at >= :fromInclusive)
-              AND (:toExclusive IS NULL OR p.initiated_at < :toExclusive)
-              AND (:provider IS NULL OR p.provider = :provider)
-              AND (:providerMode IS NULL OR p.provider_mode = :providerMode)
-              AND (:status IS NULL OR p.status = :status)
-              AND (:organizationId IS NULL OR o.organization_id = :organizationId)
-              AND (:search IS NULL OR p.provider_reference ILIKE CONCAT('%', :search, '%')
-                   OR o.order_number ILIKE CONCAT('%', :search, '%')
-                   OR org.name ILIKE CONCAT('%', :search, '%'))
+            WHERE (cast(:fromInclusive as timestamptz) IS NULL OR p.initiated_at >= cast(:fromInclusive as timestamptz))
+              AND (cast(:toExclusive as timestamptz) IS NULL OR p.initiated_at < cast(:toExclusive as timestamptz))
+              AND (cast(:provider as varchar) IS NULL OR p.provider = cast(:provider as varchar))
+              AND (cast(:providerMode as varchar) IS NULL OR p.provider_mode = cast(:providerMode as varchar))
+              AND (cast(:status as varchar) IS NULL OR p.status = cast(:status as varchar))
+              AND (cast(:organizationId as uuid) IS NULL OR o.organization_id = cast(:organizationId as uuid))
+              AND (cast(:search as varchar) IS NULL OR p.provider_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                   OR o.order_number ILIKE CONCAT('%', cast(:search as varchar), '%')
+                   OR org.name ILIKE CONCAT('%', cast(:search as varchar), '%'))
             UNION ALL
             SELECT cp.id AS "transactionId", 'MARKETPLACE_CHECKOUT' AS "transactionType",
                    cp.provider AS "provider", cp.provider_mode AS "providerMode",
@@ -98,52 +98,52 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
             JOIN checkouts c ON c.id = cp.checkout_id
             LEFT JOIN organizations org ON org.id = c.buyer_organization_id
             JOIN users initiator ON initiator.id = c.created_by
-            WHERE (:fromInclusive IS NULL OR cp.initiated_at >= :fromInclusive)
-              AND (:toExclusive IS NULL OR cp.initiated_at < :toExclusive)
-              AND (:provider IS NULL OR cp.provider = :provider)
-              AND (:providerMode IS NULL OR cp.provider_mode = :providerMode)
-              AND (:status IS NULL OR cp.status = :status)
-              AND (:organizationId IS NULL OR c.buyer_organization_id = :organizationId
+            WHERE (cast(:fromInclusive as timestamptz) IS NULL OR cp.initiated_at >= cast(:fromInclusive as timestamptz))
+              AND (cast(:toExclusive as timestamptz) IS NULL OR cp.initiated_at < cast(:toExclusive as timestamptz))
+              AND (cast(:provider as varchar) IS NULL OR cp.provider = cast(:provider as varchar))
+              AND (cast(:providerMode as varchar) IS NULL OR cp.provider_mode = cast(:providerMode as varchar))
+              AND (cast(:status as varchar) IS NULL OR cp.status = cast(:status as varchar))
+              AND (cast(:organizationId as uuid) IS NULL OR c.buyer_organization_id = cast(:organizationId as uuid)
                    OR EXISTS (SELECT 1 FROM payment_allocations oa
-                              WHERE oa.payment_id = cp.id AND oa.supplier_organization_id = :organizationId))
-              AND (:search IS NULL OR cp.provider_reference ILIKE CONCAT('%', :search, '%')
-                   OR c.checkout_reference ILIKE CONCAT('%', :search, '%')
-                   OR COALESCE(org.name, '') ILIKE CONCAT('%', :search, '%')
+                              WHERE oa.payment_id = cp.id AND oa.supplier_organization_id = cast(:organizationId as uuid)))
+              AND (cast(:search as varchar) IS NULL OR cp.provider_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                   OR c.checkout_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                   OR COALESCE(org.name, '') ILIKE CONCAT('%', cast(:search as varchar), '%')
                    OR EXISTS (SELECT 1 FROM payment_allocations sa
                               JOIN organizations so ON so.id = sa.supplier_organization_id
-                              WHERE sa.payment_id = cp.id AND so.name ILIKE CONCAT('%', :search, '%')))
+                              WHERE sa.payment_id = cp.id AND so.name ILIKE CONCAT('%', cast(:search as varchar), '%')))
             ORDER BY "initiatedAt" DESC, "transactionId" DESC
             """, countQuery = """
             SELECT COUNT(*) FROM (
                 SELECT p.id
                 FROM payments p JOIN orders o ON o.id = p.order_id
                 JOIN organizations org ON org.id = o.organization_id
-                WHERE (:fromInclusive IS NULL OR p.initiated_at >= :fromInclusive)
-                  AND (:toExclusive IS NULL OR p.initiated_at < :toExclusive)
-                  AND (:provider IS NULL OR p.provider = :provider)
-                  AND (:providerMode IS NULL OR p.provider_mode = :providerMode)
-                  AND (:status IS NULL OR p.status = :status)
-                  AND (:organizationId IS NULL OR o.organization_id = :organizationId)
-                  AND (:search IS NULL OR p.provider_reference ILIKE CONCAT('%', :search, '%')
-                       OR o.order_number ILIKE CONCAT('%', :search, '%') OR org.name ILIKE CONCAT('%', :search, '%'))
+                WHERE (cast(:fromInclusive as timestamptz) IS NULL OR p.initiated_at >= cast(:fromInclusive as timestamptz))
+                  AND (cast(:toExclusive as timestamptz) IS NULL OR p.initiated_at < cast(:toExclusive as timestamptz))
+                  AND (cast(:provider as varchar) IS NULL OR p.provider = cast(:provider as varchar))
+                  AND (cast(:providerMode as varchar) IS NULL OR p.provider_mode = cast(:providerMode as varchar))
+                  AND (cast(:status as varchar) IS NULL OR p.status = cast(:status as varchar))
+                  AND (cast(:organizationId as uuid) IS NULL OR o.organization_id = cast(:organizationId as uuid))
+                  AND (cast(:search as varchar) IS NULL OR p.provider_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                       OR o.order_number ILIKE CONCAT('%', cast(:search as varchar), '%') OR org.name ILIKE CONCAT('%', cast(:search as varchar), '%'))
                 UNION ALL
                 SELECT cp.id
                 FROM checkout_payments cp JOIN checkouts c ON c.id = cp.checkout_id
                 LEFT JOIN organizations org ON org.id = c.buyer_organization_id
-                WHERE (:fromInclusive IS NULL OR cp.initiated_at >= :fromInclusive)
-                  AND (:toExclusive IS NULL OR cp.initiated_at < :toExclusive)
-                  AND (:provider IS NULL OR cp.provider = :provider)
-                  AND (:providerMode IS NULL OR cp.provider_mode = :providerMode)
-                  AND (:status IS NULL OR cp.status = :status)
-                  AND (:organizationId IS NULL OR c.buyer_organization_id = :organizationId
+                WHERE (cast(:fromInclusive as timestamptz) IS NULL OR cp.initiated_at >= cast(:fromInclusive as timestamptz))
+                  AND (cast(:toExclusive as timestamptz) IS NULL OR cp.initiated_at < cast(:toExclusive as timestamptz))
+                  AND (cast(:provider as varchar) IS NULL OR cp.provider = cast(:provider as varchar))
+                  AND (cast(:providerMode as varchar) IS NULL OR cp.provider_mode = cast(:providerMode as varchar))
+                  AND (cast(:status as varchar) IS NULL OR cp.status = cast(:status as varchar))
+                  AND (cast(:organizationId as uuid) IS NULL OR c.buyer_organization_id = cast(:organizationId as uuid)
                        OR EXISTS (SELECT 1 FROM payment_allocations oa
-                                  WHERE oa.payment_id = cp.id AND oa.supplier_organization_id = :organizationId))
-                  AND (:search IS NULL OR cp.provider_reference ILIKE CONCAT('%', :search, '%')
-                       OR c.checkout_reference ILIKE CONCAT('%', :search, '%')
-                       OR COALESCE(org.name, '') ILIKE CONCAT('%', :search, '%')
+                                  WHERE oa.payment_id = cp.id AND oa.supplier_organization_id = cast(:organizationId as uuid)))
+                  AND (cast(:search as varchar) IS NULL OR cp.provider_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                       OR c.checkout_reference ILIKE CONCAT('%', cast(:search as varchar), '%')
+                       OR COALESCE(org.name, '') ILIKE CONCAT('%', cast(:search as varchar), '%')
                        OR EXISTS (SELECT 1 FROM payment_allocations sa
                                   JOIN organizations so ON so.id = sa.supplier_organization_id
-                                  WHERE sa.payment_id = cp.id AND so.name ILIKE CONCAT('%', :search, '%')))
+                                  WHERE sa.payment_id = cp.id AND so.name ILIKE CONCAT('%', cast(:search as varchar), '%')))
             ) activity
             """, nativeQuery = true)
     Page<ActivityRow> search(

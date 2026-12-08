@@ -215,10 +215,8 @@ public class PaymentService {
             return confirmDemoCustomerPayment(order, request.phoneNumber(), request.idempotencyKey(), false);
         }
         ensureConfigured();
-        if (payoutEligibilityService != null) {
-            payoutEligibilityService.requireDestination(order.getOrganization().getId(), PaymentProvider.DARAJA,
-                    normalizeProviderMode(mpesaMode));
-        }
+        // Customer M-Pesa is collected by MyDistro first. A distributor payout
+        // destination is required later for settlement, not for this STK prompt.
 
         if (request.idempotencyKey() != null && !request.idempotencyKey().isBlank()) {
             Payment keyedPayment = paymentRepository.findByIdempotencyKey(request.idempotencyKey().trim()).orElse(null);

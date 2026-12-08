@@ -47,7 +47,6 @@ public class CustomerOrderPaystackPaymentService {
     private final FinancialLedgerService financialLedgerService;
     private final PlatformTransactionManager transactionManager;
     private final ActivityAuditService activityAuditService;
-    private final PayoutDestinationEligibilityService payoutEligibilityService;
 
     private final CustomerOrderReconciliationService customerOrderReconciliationService;
 
@@ -63,10 +62,10 @@ public class CustomerOrderPaystackPaymentService {
         }
         if (order.getOrganization() == null || order.getOrganization().getId() == null) {
             throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                    "The order seller has no organization payout destination owner");
+                    "The order has no selling organization");
         }
-        payoutEligibilityService.requireDestination(order.getOrganization().getId(), PaymentProvider.PAYSTACK,
-                paystackPaymentService.mode());
+        // Customer card checkout is collected by MyDistro first. A distributor
+        // payout destination is required later for settlement, not for this charge.
         if (order.getCustomer() == null || order.getCustomer().getEmail() == null
                 || order.getCustomer().getEmail().isBlank()) {
             throw new ApiException(ErrorCode.BAD_REQUEST,

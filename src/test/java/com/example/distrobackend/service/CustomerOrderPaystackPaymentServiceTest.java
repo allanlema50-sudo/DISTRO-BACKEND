@@ -47,8 +47,6 @@ class CustomerOrderPaystackPaymentServiceTest {
     @Mock private OrderService orderService;
     @Mock private FinancialLedgerService financialLedgerService;
     @Mock private PlatformTransactionManager transactionManager;
-    @Mock private PayoutDestinationEligibilityService payoutEligibilityService;
-
     private CustomerOrderPaystackPaymentService service;
     private Order order;
     private UUID orderId;
@@ -60,7 +58,7 @@ class CustomerOrderPaystackPaymentServiceTest {
     void setUp() {
         service = new CustomerOrderPaystackPaymentService(paystack, attemptStore, attemptRepository,
                 paymentRepository, orderRepository, orderService, financialLedgerService, transactionManager,
-                null, payoutEligibilityService, null);
+                null, null);
         orderId = UUID.randomUUID();
         paymentId = UUID.randomUUID();
         attemptId = UUID.randomUUID();

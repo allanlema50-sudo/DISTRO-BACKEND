@@ -7,6 +7,7 @@ import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
@@ -23,25 +24,25 @@ public interface AdminPaymentActivityRepository extends Repository<com.example.d
         BigDecimal getAmount();
         String getCurrency();
         String getProviderReference();
-        OffsetDateTime getInitiatedAt();
-        OffsetDateTime getConfirmedAt();
+        Instant getInitiatedAt();
+        Instant getConfirmedAt();
         UUID getOrganizationId();
         String getOrganizationName();
         String getInitiatorEmail();
         String getContextReference();
-        boolean getDemo();
+        Boolean getDemo();
         BigDecimal getAllocatedGross();
         BigDecimal getProviderFees();
         String getProviderFeeStatus();
         BigDecimal getCommission();
         BigDecimal getSupplierPayable();
-        long getSettlementCount();
+        Number getSettlementCount();
         String getSettlementStatuses();
-        long getRefundCount();
+        Number getRefundCount();
         BigDecimal getRefundedAmount();
         String getRefundStatuses();
-        long getDisputeCount();
-        long getOpenDisputeCount();
+        Number getDisputeCount();
+        Number getOpenDisputeCount();
     }
 
     @Query(value = """

@@ -65,6 +65,20 @@ class ProductionDemoFlagGuardTest {
     }
 
     @Test
+    void prodAllowsDemoFlagsWhenPresentationOverrideIsSet() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("APP_ALLOW_PRESENTATION_DEMO", "true")
+                .withProperty("app.demo.customer-fulfillment.enabled", "true");
+        environment.setActiveProfiles("prod");
+        GenericApplicationContext context = new GenericApplicationContext();
+        context.setEnvironment(environment);
+
+        new ProductionDemoFlagGuard().initialize(context);
+        assertThat(ProductionDemoFlagGuard.enabledDemoFlags(environment))
+                .containsExactly("app.demo.customer-fulfillment.enabled");
+    }
+
+    @Test
     void nonProdAllowsDemoFlags() {
         MockEnvironment environment = new MockEnvironment()
                 .withProperty("app.demo.customer-fulfillment.enabled", "true")

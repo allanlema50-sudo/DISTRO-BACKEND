@@ -383,6 +383,38 @@ class PaymentServiceTest {
     }
 
     @Test
+    void stalePendingDarajaPromptIsReplacedWithAFreshStkPush() {
+        Order order = order();
+        Payment payment = new Payment();
+        payment.setOrder(order);
+        payment.setAmount(order.getTotalAmount());
+        payment.setProvider(PaymentProvider.DARAJA);
+        payment.setStatus(PaymentStatus.PENDING);
+        payment.setMpesaCheckoutRequestId("ws_CO_old");
+        payment.setMpesaMerchantRequestId("merchant_old");
+        payment.setPhoneNumber("+254712345678");
+        payment.setInitiatedAt(java.time.OffsetDateTime.now().minusSeconds(120));
+        CustomerCollectionProvider provider = mock(CustomerCollectionProvider.class);
+        ReflectionTestUtils.setField(paymentService, "collectionProvider", provider);
+        MpesaStkPushResponse stkResponse = new MpesaStkPushResponse();
+        stkResponse.setResponseCode("0");
+        stkResponse.setCheckoutRequestId("ws_CO_new");
+        stkResponse.setMerchantRequestId("merchant_new");
+        stkResponse.setCustomerMessage("Check your phone");
+        when(orderRepository.findByIdWithOwnershipForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(paymentRepository.findByOrderIdForUpdate(orderId)).thenReturn(Optional.of(payment));
+        when(provider.push(any(), any(), any(), anyInt(), any())).thenReturn(stkResponse);
+
+        var response = paymentService.initiatePayment(principal(customerId),
+                new PaymentInitiateRequest(orderId, "0712345678", null, "CUSTOMER_ORDER", "DARAJA"));
+
+        assertThat(response.customerMessage()).isEqualTo("Check your phone");
+        assertThat(payment.getMpesaCheckoutRequestId()).isEqualTo("ws_CO_new");
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
+        verify(provider).push(any(), any(), any(), anyInt(), any());
+    }
+
+    @Test
     void callbackFromOutsideTheAllowlistIsRejectedBeforeDatabaseLookup() {
         MpesaCallbackGuard guard = new MpesaCallbackGuard();
         ReflectionTestUtils.setField(guard, "callbackSecret", "test-callback-secret");

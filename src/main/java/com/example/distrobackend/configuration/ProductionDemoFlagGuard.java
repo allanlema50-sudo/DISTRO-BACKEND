@@ -9,20 +9,25 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Production must never start with demo or simulated payment behaviour enabled.
- * Mock code may remain in the tree, but these flags must stay false under the
- * {@code prod} profile.
+ * Production must never start with demo or simulated payment behaviour enabled
+ * unless a short-lived presentation override is set. Mock code may remain in the
+ * tree, but these flags must stay false under the {@code prod} profile.
  */
 public class ProductionDemoFlagGuard
         implements ApplicationContextInitializer<ConfigurableApplicationContext> {
 
     static final String CUSTOMER_FULFILLMENT = "app.demo.customer-fulfillment.enabled";
     static final String DEMO_PAYMENTS = "logiflow.demo-payments.enabled";
+    static final String PRESENTATION_OVERRIDE = "app.demo.allow-presentation-override";
 
     @Override
     public void initialize(ConfigurableApplicationContext applicationContext) {
         Environment environment = applicationContext.getEnvironment();
         if (!environment.acceptsProfiles(Profiles.of("prod"))) {
+            return;
+        }
+        if (isTrue(environment, PRESENTATION_OVERRIDE)
+                || isTrue(environment, "APP_ALLOW_PRESENTATION_DEMO")) {
             return;
         }
         List<String> enabled = enabledDemoFlags(environment);

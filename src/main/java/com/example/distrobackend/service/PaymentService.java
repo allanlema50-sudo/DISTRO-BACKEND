@@ -68,6 +68,8 @@ public class PaymentService {
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneId.of("Africa/Nairobi"));
     private static final String CART_NOTE_PREFIX = "CART:";
     private static final long STATUS_QUERY_GAP_MS = 15_000L;
+    /** Safaricom STK prompts expire quickly; after this, allow a fresh push. */
+    private static final long STK_REPROMPT_AFTER_SECONDS = 75L;
     private final Map<UUID, Long> lastDarajaStatusQuery = new ConcurrentHashMap<>();
 
     private final PaymentRepository paymentRepository;
@@ -237,11 +239,15 @@ public class PaymentService {
             }
             if (payment.getStatus() == PaymentStatus.PENDING) {
                 if (payment.getProvider() == PaymentProvider.DARAJA
-                        && !isBlank(payment.getMpesaCheckoutRequestId())) {
+                        && !isBlank(payment.getMpesaCheckoutRequestId())
+                        && !shouldRepromptStk(payment, phoneFrom(request.phoneNumber()))) {
                     return response(payment, "Payment request is already pending");
                 }
-                throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
-                        "Another payment provider has an unresolved payment for this order");
+                if (payment.getProvider() != PaymentProvider.DARAJA
+                        && payment.getProvider() != null) {
+                    throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT,
+                            "Another payment provider has an unresolved payment for this order");
+                }
             }
         } else {
             payment = new Payment();
@@ -341,8 +347,7 @@ public class PaymentService {
         BigDecimal total = orders.stream().map(Order::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         Order anchor = orders.get(0);
         if (demoCustomerFulfillment) {
-            throw new ApiException(ErrorCode.BAD_REQUEST,
-                    "A cart payment uses the live M-Pesa prompt, not demo payment");
+            return confirmDemoCartPayment(orders, anchor, total, request.phoneNumber(), request.idempotencyKey());
         }
         ensureConfigured();
         int integerAmount;
@@ -359,7 +364,8 @@ public class PaymentService {
         if (payment != null && payment.getStatus() == PaymentStatus.PENDING
                 && payment.getProvider() == PaymentProvider.DARAJA
                 && !isBlank(payment.getMpesaCheckoutRequestId())
-                && total.compareTo(payment.getAmount()) == 0) {
+                && total.compareTo(payment.getAmount()) == 0
+                && !shouldRepromptStk(payment, phoneFrom(request.phoneNumber()))) {
             return response(payment, "Payment request is already pending");
         }
         if (payment == null) {
@@ -1078,6 +1084,75 @@ public class PaymentService {
         }
         String phone = order.getCustomer() == null ? null : order.getCustomer().getPhoneNumber();
         confirmDemoCustomerPayment(order, phone, null, true);
+    }
+
+    private PaymentInitiateResponse confirmDemoCartPayment(List<Order> orders, Order anchor, BigDecimal total,
+                                                           String rawPhone, String idempotencyKey) {
+        String phone = fallbackPhone(rawPhone);
+        Payment payment = paymentRepository.findByOrderIdForUpdate(anchor.getId()).orElse(null);
+        if (payment != null && (payment.getStatus() == PaymentStatus.CONFIRMED
+                || payment.getStatus() == PaymentStatus.RECONCILED)) {
+            throw new ApiException(ErrorCode.PAYMENT_STATE_CONFLICT, "Order is already paid");
+        }
+        if (payment == null) {
+            payment = new Payment();
+            payment.setOrder(anchor);
+        }
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            payment.setIdempotencyKey(idempotencyKey.trim());
+        }
+        payment.setAmount(total);
+        payment.setMethod(PaymentMethod.OTHER);
+        payment.setProvider(PaymentProvider.DEMO);
+        payment.setProviderMode("DEMO");
+        payment.setStatus(PaymentStatus.CONFIRMED);
+        payment.setPhoneNumber(phone);
+        payment.setInitiatedAt(OffsetDateTime.now());
+        payment.setConfirmedAt(OffsetDateTime.now());
+        payment.setFailureReason(null);
+        payment.setMpesaCheckoutRequestId(null);
+        payment.setMpesaMerchantRequestId(null);
+        payment.setMpesaReceiptNumber(("DEMO" + UUID.randomUUID().toString().replace("-", "")).substring(0, 16));
+        payment.setReconciledNote(CART_NOTE_PREFIX
+                + orders.stream().map(order -> order.getId().toString()).collect(Collectors.joining(",")));
+        paymentRepository.save(payment);
+        auditPayment(payment, true);
+        for (Order order : orders) {
+            if (order.getStatus() == OrderStatus.PENDING) {
+                orderService.confirmPaidOrder(order.getId());
+            }
+        }
+        if (orders.size() > 1 && customerOrderReconciliationService != null) {
+            List<Order> locked = new ArrayList<>();
+            for (Order order : orders) {
+                locked.add(orderRepository.findByIdWithOwnershipForUpdate(order.getId())
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Order not found")));
+            }
+            customerOrderReconciliationService.reconcileCart(payment, locked);
+        } else {
+            captureCustomerPayment(anchor, payment);
+        }
+        return response(payment, "Demo payment confirmed. No money was transferred.");
+    }
+
+    private boolean shouldRepromptStk(Payment payment, String requestedPhone) {
+        if (payment == null || payment.getInitiatedAt() == null) {
+            return true;
+        }
+        if (requestedPhone != null && payment.getPhoneNumber() != null
+                && !requestedPhone.replace("+", "")
+                .equalsIgnoreCase(payment.getPhoneNumber().replace("+", ""))) {
+            return true;
+        }
+        return payment.getInitiatedAt().isBefore(OffsetDateTime.now().minusSeconds(STK_REPROMPT_AFTER_SECONDS));
+    }
+
+    private String phoneFrom(String rawPhone) {
+        try {
+            return PhoneNormalizer.normalize(rawPhone);
+        } catch (RuntimeException ex) {
+            return rawPhone == null ? null : rawPhone.trim();
+        }
     }
 
     private PaymentInitiateResponse confirmDemoCustomerPayment(Order order, String rawPhone,
